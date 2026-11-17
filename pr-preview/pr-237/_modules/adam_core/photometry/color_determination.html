@@ -470,17 +470,34 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">ColorFit</span><span class="p">(</span><span class="n">qv</span><span class="o">.</span><span class="n">Table</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""One per-object color-fit outcome and aligned canonical-filter products.</span>
 
-<span class="sd">    Rust returns this exact schema. For ``status == "ok"``, every list is</span>
-<span class="sd">    non-null. ``filter_ids`` contains final active canonical filters in</span>
+<span class="sd">    Rust returns this exact schema. Two statuses carry scientific products,</span>
+<span class="sd">    with every list non-null: ``"ok"`` and ``"phase_param_clamped"``. Select</span>
+<span class="sd">    usable rows with ``status in ("ok", "phase_param_clamped")``.</span>
+
+<span class="sd">    ``"phase_param_clamped"`` means the free ``G`` or ``G12*`` left its validity</span>
+<span class="sd">    bounds, which is the usual outcome when an arc spans only a few degrees of</span>
+<span class="sd">    phase angle and cannot constrain the phase slope. The parameter was fixed</span>
+<span class="sd">    at the nearest bound and the filter intercepts were refitted, clipping</span>
+<span class="sd">    included. ``phase_param`` holds that bound, ``phase_param_sigma`` is NaN,</span>
+<span class="sd">    ``error`` records the free value, and ``rank``/``dof`` count the intercepts</span>
+<span class="sd">    alone. Magnitudes, colors, and their sigmas are conditional on the fixed</span>
+<span class="sd">    parameter. Colors between filters observed over the same phase angles are</span>
+<span class="sd">    nearly independent of it; absolute magnitudes are not, so treat clamped</span>
+<span class="sd">    ``H`` values as having an unquantified phase-law uncertainty.</span>
+
+<span class="sd">    ``"failed_to_converge"`` means the nonlinear solver used its evaluation</span>
+<span class="sd">    budget without meeting a convergence criterion (``converged`` is false).</span>
+
+<span class="sd">    ``filter_ids`` contains final active canonical filters in</span>
 <span class="sd">    deterministic lexical order; absolute magnitudes, their sigmas, per-filter</span>
 <span class="sd">    used counts, and the row-major magnitude covariance align with that order.</span>
 <span class="sd">    The four pair lists enumerate every ``lhs &lt; rhs`` pair and define</span>
 <span class="sd">    ``color = H_lhs - H_rhs``. A one-filter result has present empty pair lists.</span>
 
 <span class="sd">    List children are never Arrow null. Floating-point non-identifiability is</span>
-<span class="sd">    represented by NaN. Forced ``phase_param_out_of_bounds`` retains only</span>
-<span class="sd">    ``filter_ids`` and ``num_used_by_filter`` among the lists; every other</span>
-<span class="sd">    non-ok status has all list fields null. Scalar fit diagnostics remain when</span>
+<span class="sd">    represented by NaN. ``failed_to_converge`` retains only ``filter_ids`` and</span>
+<span class="sd">    ``num_used_by_filter`` among the lists; every other status without</span>
+<span class="sd">    scientific products has all list fields null. Scalar fit diagnostics remain when</span>
 <span class="sd">    a fit ran. ``no_orbit`` and ``multiple_orbits`` retain ``num_obs`` but have</span>
 <span class="sd">    null classification counts; failures after row classification may retain</span>
 <span class="sd">    counts, where ``num_used`` means rows admitted to the attempted fit. For</span>
@@ -582,7 +599,7 @@
     <span class="n">phi_type</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"HG12star"</span><span class="p">,</span> <span class="s2">"HG"</span><span class="p">,</span> <span class="s2">"c1c2"</span><span class="p">],</span>
     <span class="n">force_g_bounds</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">color_term_composition</span><span class="p">:</span> <span class="n">BandpassComposition</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">strict_band_mapping</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="n">strict_band_mapping</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
     <span class="n">filter_projection</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ColorFit</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Estimate canonical-filter absolute magnitudes and colors per object.</span>
@@ -617,18 +634,25 @@
 <span class="sd">    phi_type</span>
 <span class="sd">        ``"HG12star"``, ``"HG"``, or ``"c1c2"``.</span>
 <span class="sd">    force_g_bounds</span>
-<span class="sd">        If true, withhold scientific list products when a fitted slope is</span>
-<span class="sd">        outside its model validity bounds: ``G12*`` in ``[0, 1]`` under</span>
-<span class="sd">        ``"HG12star"`` and ``G`` in ``[-0.255, 1]`` under ``"HG"``. It has no</span>
-<span class="sd">        effect with ``"c1c2"``. Fit diagnostics and filter/count lists remain</span>
-<span class="sd">        available.</span>
+<span class="sd">        If true (default), keep the phase parameter inside its model validity</span>
+<span class="sd">        bounds: ``G12*`` in ``[0, 1]`` under ``"HG12star"`` and ``G`` in</span>
+<span class="sd">        ``[-0.255, 1]`` under ``"HG"``. When the free fit lands outside, the</span>
+<span class="sd">        parameter is fixed at the nearest bound, the filter intercepts are</span>
+<span class="sd">        refitted, and the row is returned with status</span>
+<span class="sd">        ``"phase_param_clamped"`` and its colors. See :class:`ColorFit`. If</span>
+<span class="sd">        false, the free value is reported as fitted, whatever it is. It has no</span>
+<span class="sd">        effect with ``"c1c2"``.</span>
 <span class="sd">    color_term_composition</span>
 <span class="sd">        Reflectance template ID or ``(weight_C, weight_S)`` mix required by</span>
 <span class="sd">        ``filter_projection``. It is invalid without an explicit projection.</span>
 <span class="sd">    strict_band_mapping</span>
-<span class="sd">        Disable only generic SDSS/PS1 fallback mapping. Canonical IDs and exact</span>
-<span class="sd">        observatory mappings remain accepted; unresolved rows are counted as</span>
-<span class="sd">        unsupported instead of aborting the batch.</span>
+<span class="sd">        If true (default), disable the generic SDSS/PS1 fallback mapping.</span>
+<span class="sd">        Canonical IDs and exact observatory mappings remain accepted;</span>
+<span class="sd">        unresolved rows are counted as unsupported instead of aborting the</span>
+<span class="sd">        batch. The fallback guesses a filter from the band letter alone and is</span>
+<span class="sd">        case-insensitive: Gaia ``G`` would be fitted as ``SDSS_g``. Colors are</span>
+<span class="sd">        per-filter quantities, so pass ``False`` only when the reported generic</span>
+<span class="sd">        bands are known to be SDSS/PS1-like.</span>
 <span class="sd">    filter_projection</span>
 <span class="sd">        Explicit canonical source-to-target mapping. Only listed sources are</span>
 <span class="sd">        eligible, including identity edges; Rust converts using</span>
@@ -642,8 +666,10 @@
 <span class="sd">        One row per first-appearing non-null observation object ID. Status is</span>
 <span class="sd">        one of ``"ok"``, ``"no_orbit"``, ``"multiple_orbits"``,</span>
 <span class="sd">        ``"no_usable_photometry"``, ``"too_many_outliers"``,</span>
-<span class="sd">        ``"phase_param_out_of_bounds"``, or ``"failed"``. ``no_orbit``,</span>
-<span class="sd">        ``multiple_orbits``, and failures before row classification retain only</span>
+<span class="sd">        ``"phase_param_clamped"``, ``"failed_to_converge"``, or ``"failed"``.</span>
+<span class="sd">        Only ``"ok"`` and ``"phase_param_clamped"`` carry magnitudes and colors.</span>
+<span class="sd">        ``no_orbit``, ``multiple_orbits``, and failures before row</span>
+<span class="sd">        classification retain only</span>
 <span class="sd">        ``error`` and ``num_obs`` among nullable scalar diagnostics/counts.</span>
 <span class="sd">        Failures after classification retain an exact count partition, where</span>
 <span class="sd">        ``num_used`` means rows admitted to the attempted fit.</span>
@@ -696,7 +722,7 @@
             
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on 2026-11-12</div>
+              Last updated on 2026-11-17</div>
           </div>
           <div class="right-details">
             

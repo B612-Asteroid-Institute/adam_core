@@ -426,11 +426,16 @@ There is no implicit LSST projection or asteroid composition:
        observations=source_catalog,
        orbits=orbits,
        phi_type="HG12star",  # also "HG" or "c1c2"
-       force_g_bounds=True,
-       strict_band_mapping=False,
+       force_g_bounds=True,  # default
+       strict_band_mapping=True,  # default: no generic SDSS/PS1 guesses
    )
 
-   row = fits.table.to_pylist()[0]
+   usable = [
+       row
+       for row in fits.table.to_pylist()
+       if row["status"] in ("ok", "phase_param_clamped")
+   ]
+   row = usable[0]
    print(row["filter_ids"])
    print(row["absolute_magnitudes"])
    print(list(zip(
@@ -468,15 +473,29 @@ but count as unsupported:
 
 Statuses are ``ok``, ``no_orbit``, ``multiple_orbits``,
 ``no_usable_photometry``, ``too_many_outliers``,
-``phase_param_out_of_bounds``, and ``failed``. Null/invalid photometry and
+``phase_param_clamped``, ``failed_to_converge``, and ``failed``. Only ``ok``
+and ``phase_param_clamped`` carry magnitudes and colors. Null/invalid photometry and
 unresolved filters do not abort the batch. Once row classification occurred,
 counts obey
 ``num_obs = num_invalid + num_unsupported_filter + num_clipped + num_used``.
 ``no_orbit`` and ``multiple_orbits`` have ``num_obs`` but null classification
 counts. On attempted-fit failures, ``num_used`` means rows admitted to that fit.
-A forced out-of-bounds phase parameter retains filter IDs, per-filter counts,
-and scalar diagnostics but nulls scientific products; terminal failures null
-all list fields. A nonempty orbit table must use Cartesian ``ecliptic``
+A fit that does not converge retains filter IDs, per-filter counts, and scalar
+diagnostics but nulls scientific products; terminal failures null all list
+fields.
+
+Short arcs cannot constrain the phase slope. An arc that spans only a few
+degrees of phase angle often yields a free ``G`` or ``G12*`` outside its
+validity bounds (``G12*`` in ``[0, 1]``, ``G`` in ``[-0.255, 1]``). With the
+default ``force_g_bounds=True`` the parameter is then fixed at the nearest
+bound and the filter intercepts are refitted. The row has status
+``phase_param_clamped``, ``phase_param`` equal to the bound,
+``phase_param_sigma`` NaN, and the free value in ``error``. Colors between
+filters observed over the same phase angles change very little under clamping
+(at most 0.006 mag in ``LSST_g - LSST_r`` across the Rubin First Look
+regression objects). Absolute magnitudes depend directly on the phase law, so
+clamped ``H`` values carry an unquantified phase-law uncertainty.
+``force_g_bounds=False`` reports the free fit unchanged. A nonempty orbit table must use Cartesian ``ecliptic``
 coordinates; frame or representation errors fail the call. Heliocentric origin
 is validated per matching orbit, so a non-Sun origin produces an isolated
 ``failed`` row. An empty orbit table produces ``no_orbit`` rows. UTC orbit

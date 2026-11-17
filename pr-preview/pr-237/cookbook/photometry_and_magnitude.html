@@ -902,11 +902,16 @@ There is no implicit LSST projection or asteroid composition:</p>
     <span class="n">observations</span><span class="o">=</span><span class="n">source_catalog</span><span class="p">,</span>
     <span class="n">orbits</span><span class="o">=</span><span class="n">orbits</span><span class="p">,</span>
     <span class="n">phi_type</span><span class="o">=</span><span class="s2">"HG12star"</span><span class="p">,</span>  <span class="c1"># also "HG" or "c1c2"</span>
-    <span class="n">force_g_bounds</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-    <span class="n">strict_band_mapping</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">force_g_bounds</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>  <span class="c1"># default</span>
+    <span class="n">strict_band_mapping</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>  <span class="c1"># default: no generic SDSS/PS1 guesses</span>
 <span class="p">)</span>
 
-<span class="n">row</span> <span class="o">=</span> <span class="n">fits</span><span class="o">.</span><span class="n">table</span><span class="o">.</span><span class="n">to_pylist</span><span class="p">()[</span><span class="mi">0</span><span class="p">]</span>
+<span class="n">usable</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="n">row</span>
+    <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">fits</span><span class="o">.</span><span class="n">table</span><span class="o">.</span><span class="n">to_pylist</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">row</span><span class="p">[</span><span class="s2">"status"</span><span class="p">]</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"ok"</span><span class="p">,</span> <span class="s2">"phase_param_clamped"</span><span class="p">)</span>
+<span class="p">]</span>
+<span class="n">row</span> <span class="o">=</span> <span class="n">usable</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="s2">"filter_ids"</span><span class="p">])</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="s2">"absolute_magnitudes"</span><span class="p">])</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span>
@@ -942,15 +947,28 @@ but count as unsupported:</p>
 </div>
 <p>Statuses are <code class="docutils literal notranslate"><span class="pre">ok</span></code>, <code class="docutils literal notranslate"><span class="pre">no_orbit</span></code>, <code class="docutils literal notranslate"><span class="pre">multiple_orbits</span></code>,
 <code class="docutils literal notranslate"><span class="pre">no_usable_photometry</span></code>, <code class="docutils literal notranslate"><span class="pre">too_many_outliers</span></code>,
-<code class="docutils literal notranslate"><span class="pre">phase_param_out_of_bounds</span></code>, and <code class="docutils literal notranslate"><span class="pre">failed</span></code>. Null/invalid photometry and
+<code class="docutils literal notranslate"><span class="pre">phase_param_clamped</span></code>, <code class="docutils literal notranslate"><span class="pre">failed_to_converge</span></code>, and <code class="docutils literal notranslate"><span class="pre">failed</span></code>. Only <code class="docutils literal notranslate"><span class="pre">ok</span></code>
+and <code class="docutils literal notranslate"><span class="pre">phase_param_clamped</span></code> carry magnitudes and colors. Null/invalid photometry and
 unresolved filters do not abort the batch. Once row classification occurred,
 counts obey
 <code class="docutils literal notranslate"><span class="pre">num_obs</span> <span class="pre">=</span> <span class="pre">num_invalid</span> <span class="pre">+</span> <span class="pre">num_unsupported_filter</span> <span class="pre">+</span> <span class="pre">num_clipped</span> <span class="pre">+</span> <span class="pre">num_used</span></code>.
 <code class="docutils literal notranslate"><span class="pre">no_orbit</span></code> and <code class="docutils literal notranslate"><span class="pre">multiple_orbits</span></code> have <code class="docutils literal notranslate"><span class="pre">num_obs</span></code> but null classification
 counts. On attempted-fit failures, <code class="docutils literal notranslate"><span class="pre">num_used</span></code> means rows admitted to that fit.
-A forced out-of-bounds phase parameter retains filter IDs, per-filter counts,
-and scalar diagnostics but nulls scientific products; terminal failures null
-all list fields. A nonempty orbit table must use Cartesian <code class="docutils literal notranslate"><span class="pre">ecliptic</span></code>
+A fit that does not converge retains filter IDs, per-filter counts, and scalar
+diagnostics but nulls scientific products; terminal failures null all list
+fields.</p>
+<p>Short arcs cannot constrain the phase slope. An arc that spans only a few
+degrees of phase angle often yields a free <code class="docutils literal notranslate"><span class="pre">G</span></code> or <code class="docutils literal notranslate"><span class="pre">G12*</span></code> outside its
+validity bounds (<code class="docutils literal notranslate"><span class="pre">G12*</span></code> in <code class="docutils literal notranslate"><span class="pre">[0,</span> <span class="pre">1]</span></code>, <code class="docutils literal notranslate"><span class="pre">G</span></code> in <code class="docutils literal notranslate"><span class="pre">[-0.255,</span> <span class="pre">1]</span></code>). With the
+default <code class="docutils literal notranslate"><span class="pre">force_g_bounds=True</span></code> the parameter is then fixed at the nearest
+bound and the filter intercepts are refitted. The row has status
+<code class="docutils literal notranslate"><span class="pre">phase_param_clamped</span></code>, <code class="docutils literal notranslate"><span class="pre">phase_param</span></code> equal to the bound,
+<code class="docutils literal notranslate"><span class="pre">phase_param_sigma</span></code> NaN, and the free value in <code class="docutils literal notranslate"><span class="pre">error</span></code>. Colors between
+filters observed over the same phase angles change very little under clamping
+(at most 0.006 mag in <code class="docutils literal notranslate"><span class="pre">LSST_g</span> <span class="pre">-</span> <span class="pre">LSST_r</span></code> across the Rubin First Look
+regression objects). Absolute magnitudes depend directly on the phase law, so
+clamped <code class="docutils literal notranslate"><span class="pre">H</span></code> values carry an unquantified phase-law uncertainty.
+<code class="docutils literal notranslate"><span class="pre">force_g_bounds=False</span></code> reports the free fit unchanged. A nonempty orbit table must use Cartesian <code class="docutils literal notranslate"><span class="pre">ecliptic</span></code>
 coordinates; frame or representation errors fail the call. Heliocentric origin
 is validated per matching orbit, so a non-Sun origin produces an isolated
 <code class="docutils literal notranslate"><span class="pre">failed</span></code> row. An empty orbit table produces <code class="docutils literal notranslate"><span class="pre">no_orbit</span></code> rows. UTC orbit
@@ -1069,7 +1087,7 @@ production light-curve generation.</p></li>
             
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on 2026-11-12</div>
+              Last updated on 2026-11-17</div>
           </div>
           <div class="right-details">
             
