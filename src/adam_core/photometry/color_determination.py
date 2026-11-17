@@ -27,17 +27,34 @@ from .bandpasses.api import _composition_args
 class ColorFit(qv.Table):
     """One per-object color-fit outcome and aligned canonical-filter products.
 
-    Rust returns this exact schema. For ``status == "ok"``, every list is
-    non-null. ``filter_ids`` contains final active canonical filters in
+    Rust returns this exact schema. Two statuses carry scientific products,
+    with every list non-null: ``"ok"`` and ``"phase_param_clamped"``. Select
+    usable rows with ``status in ("ok", "phase_param_clamped")``.
+
+    ``"phase_param_clamped"`` means the free ``G`` or ``G12*`` left its validity
+    bounds, which is the usual outcome when an arc spans only a few degrees of
+    phase angle and cannot constrain the phase slope. The parameter was fixed
+    at the nearest bound and the filter intercepts were refitted, clipping
+    included. ``phase_param`` holds that bound, ``phase_param_sigma`` is NaN,
+    ``error`` records the free value, and ``rank``/``dof`` count the intercepts
+    alone. Magnitudes, colors, and their sigmas are conditional on the fixed
+    parameter. Colors between filters observed over the same phase angles are
+    nearly independent of it; absolute magnitudes are not, so treat clamped
+    ``H`` values as having an unquantified phase-law uncertainty.
+
+    ``"failed_to_converge"`` means the nonlinear solver used its evaluation
+    budget without meeting a convergence criterion (``converged`` is false).
+
+    ``filter_ids`` contains final active canonical filters in
     deterministic lexical order; absolute magnitudes, their sigmas, per-filter
     used counts, and the row-major magnitude covariance align with that order.
     The four pair lists enumerate every ``lhs < rhs`` pair and define
     ``color = H_lhs - H_rhs``. A one-filter result has present empty pair lists.
 
     List children are never Arrow null. Floating-point non-identifiability is
-    represented by NaN. Forced ``phase_param_out_of_bounds`` retains only
-    ``filter_ids`` and ``num_used_by_filter`` among the lists; every other
-    non-ok status has all list fields null. Scalar fit diagnostics remain when
+    represented by NaN. ``failed_to_converge`` retains only ``filter_ids`` and
+    ``num_used_by_filter`` among the lists; every other status without
+    scientific products has all list fields null. Scalar fit diagnostics remain when
     a fit ran. ``no_orbit`` and ``multiple_orbits`` retain ``num_obs`` but have
     null classification counts; failures after row classification may retain
     counts, where ``num_used`` means rows admitted to the attempted fit. For
@@ -171,11 +188,14 @@ def estimate_colors(
     phi_type
         ``"HG12star"``, ``"HG"``, or ``"c1c2"``.
     force_g_bounds
-        If true, withhold scientific list products when a fitted slope is
-        outside its model validity bounds: ``G12*`` in ``[0, 1]`` under
-        ``"HG12star"`` and ``G`` in ``[-0.255, 1]`` under ``"HG"``. It has no
-        effect with ``"c1c2"``. Fit diagnostics and filter/count lists remain
-        available.
+        If true (default), keep the phase parameter inside its model validity
+        bounds: ``G12*`` in ``[0, 1]`` under ``"HG12star"`` and ``G`` in
+        ``[-0.255, 1]`` under ``"HG"``. When the free fit lands outside, the
+        parameter is fixed at the nearest bound, the filter intercepts are
+        refitted, and the row is returned with status
+        ``"phase_param_clamped"`` and its colors. See :class:`ColorFit`. If
+        false, the free value is reported as fitted, whatever it is. It has no
+        effect with ``"c1c2"``.
     color_term_composition
         Reflectance template ID or ``(weight_C, weight_S)`` mix required by
         ``filter_projection``. It is invalid without an explicit projection.
@@ -200,8 +220,10 @@ def estimate_colors(
         One row per first-appearing non-null observation object ID. Status is
         one of ``"ok"``, ``"no_orbit"``, ``"multiple_orbits"``,
         ``"no_usable_photometry"``, ``"too_many_outliers"``,
-        ``"phase_param_out_of_bounds"``, or ``"failed"``. ``no_orbit``,
-        ``multiple_orbits``, and failures before row classification retain only
+        ``"phase_param_clamped"``, ``"failed_to_converge"``, or ``"failed"``.
+        Only ``"ok"`` and ``"phase_param_clamped"`` carry magnitudes and colors.
+        ``no_orbit``, ``multiple_orbits``, and failures before row
+        classification retain only
         ``error`` and ``num_obs`` among nullable scalar diagnostics/counts.
         Failures after classification retain an exact count partition, where
         ``num_used`` means rows admitted to the attempted fit.

@@ -257,6 +257,38 @@ def test_public_facade_rejects_drifted_native_schema(
         estimate_colors(observations, orbits, "c1c2")
 
 
+GOLDEN_SCIENCE_FIELDS = (
+    "absolute_magnitudes",
+    "absolute_magnitude_sigmas",
+    "colors",
+    "color_sigmas",
+)
+
+
+def _assert_matches_golden(row: dict[str, object], golden: dict[str, object]) -> None:
+    tolerance = COLOR_FIT_GOLDENS["absolute_tolerance"]
+    assert row["status"] == golden["status"]
+    assert row["filter_ids"] == golden["filter_ids"]
+    assert row["num_used_by_filter"] == golden["num_used_by_filter"]
+    if golden["status"] == "failed_to_converge":
+        assert row["converged"] is False
+        assert row["error"] is not None
+        for name in SCIENCE_LIST_FIELDS:
+            assert row[name] is None
+        return
+    if golden["phase_param"] is None:  # c1c2 has no single phase parameter
+        assert np.isnan(row["phase_param"])
+    else:
+        np.testing.assert_allclose(
+            row["phase_param"], golden["phase_param"], rtol=0.0, atol=tolerance
+        )
+    for name in GOLDEN_SCIENCE_FIELDS:
+        np.testing.assert_allclose(
+            row[name], golden[name], rtol=0.0, atol=tolerance, equal_nan=True
+        )
+    assert len(row["magnitude_covariance"]) == len(row["filter_ids"]) ** 2
+
+
 @pytest.mark.parametrize(
     "golden",
     COLOR_FIT_GOLDENS["cases"],
@@ -276,51 +308,29 @@ def test_public_facade_all_fixtures_all_phase_models(
             force_g_bounds=False,
         )
     row = _row(result)
-    tolerance = COLOR_FIT_GOLDENS["absolute_tolerance"]
-
-    assert row["status"] == "ok"
-    assert row["filter_ids"] == golden["filter_ids"]
-    assert row["num_used_by_filter"] == golden["num_used_by_filter"]
-    for name in (
-        "absolute_magnitudes",
-        "absolute_magnitude_sigmas",
-        "colors",
-        "color_sigmas",
-    ):
-        np.testing.assert_allclose(
-            row[name], golden[name], rtol=0.0, atol=tolerance, equal_nan=True
-        )
+    _assert_matches_golden(row, golden)
     _assert_partition(row)
     assert row["num_obs"] == len(observations)
     assert sum(row["num_used_by_filter"]) == row["num_used"]
-    assert len(row["magnitude_covariance"]) == len(row["filter_ids"]) ** 2
 
-    forced = _row(
-        estimate_colors(
-            observations,
-            orbits,
-            golden["phi_type"],
-            force_g_bounds=True,
-        )
-    )
-    assert forced["status"] == golden["forced_status"]
-    if golden["forced_status"] == "phase_param_out_of_bounds":
-        assert forced["filter_ids"] == golden["filter_ids"]
-        assert forced["num_used_by_filter"] == golden["num_used_by_filter"]
-        for name in SCIENCE_LIST_FIELDS:
-            assert forced[name] is None
+    # Default settings keep the phase parameter inside its validity bounds.
+    forced = _row(estimate_colors(observations, orbits, golden["phi_type"]))
+    forced_golden = golden["forced"]
+    _assert_matches_golden(forced, forced_golden)
+    _assert_partition(forced)
+    if forced_golden["status"] == "phase_param_clamped":
+        # Clamped fits report colors, with the parameter pinned to a bound.
+        low, high = {"HG12star": (0.0, 1.0), "HG": (-0.255, 1.0)}[golden["phi_type"]]
+        assert forced["phase_param"] in (low, high)
+        assert np.isnan(forced["phase_param_sigma"])
+        assert forced["converged"] is True
+        assert "fixed at" in forced["error"]
+        assert forced["rank"] == len(forced["filter_ids"])
     else:
-        assert forced["filter_ids"] == golden["filter_ids"]
-        assert forced["num_used_by_filter"] == golden["num_used_by_filter"]
-        for name in (
-            "absolute_magnitudes",
-            "absolute_magnitude_sigmas",
-            "colors",
-            "color_sigmas",
-        ):
-            np.testing.assert_allclose(
-                forced[name], golden[name], rtol=0.0, atol=tolerance
-            )
+        assert forced_golden["status"] == "ok"
+        assert golden["status"] == "ok"
+        for name in GOLDEN_SCIENCE_FIELDS:
+            assert forced[name] == row[name]
 
     for name in LIST_FIELDS:
         array = result.table.column(name).combine_chunks()

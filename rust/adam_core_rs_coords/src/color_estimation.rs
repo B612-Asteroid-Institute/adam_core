@@ -98,7 +98,9 @@ pub struct ColorProjection {
 pub struct ColorEstimatorConfig {
     /// Phase law shared by all active filter intercepts.
     pub phase_model: ColorPhaseModel,
-    /// Withhold scientific products when HG/HG12* parameters exceed bounds.
+    /// Keep the HG/HG12* phase parameter inside its validity bounds. A free
+    /// fit that lands outside is refitted with the parameter fixed at the
+    /// nearest bound and reported as [`ColorFitStatus::PhaseParamClamped`].
     pub force_phase_bounds: bool,
     /// Disable only generic SDSS/PS1 reported-band fallback mapping.
     pub strict_band_mapping: bool,
@@ -140,8 +142,13 @@ pub enum ColorFitStatus {
     NoUsablePhotometry,
     /// Clipping removed too large a fraction of eligible observations.
     TooManyOutliers,
-    /// The fitted phase parameter is outside the model validity bounds.
-    PhaseParamOutOfBounds,
+    /// The free phase parameter left its validity bounds, so it was fixed at
+    /// the nearest bound and the filter intercepts were refitted. Scientific
+    /// products are available and are conditional on that fixed value.
+    PhaseParamClamped,
+    /// The nonlinear solver stopped without meeting a convergence criterion.
+    /// Scientific products are withheld.
+    FailedToConverge,
     /// Geometry preparation or fitting failed for this object.
     Failed,
 }
@@ -155,7 +162,8 @@ impl ColorFitStatus {
             Self::MultipleOrbits => "multiple_orbits",
             Self::NoUsablePhotometry => "no_usable_photometry",
             Self::TooManyOutliers => "too_many_outliers",
-            Self::PhaseParamOutOfBounds => "phase_param_out_of_bounds",
+            Self::PhaseParamClamped => "phase_param_clamped",
+            Self::FailedToConverge => "failed_to_converge",
             Self::Failed => "failed",
         }
     }
@@ -505,7 +513,27 @@ pub fn estimate_color_object(
         return output;
     }
 
-    let fit = match fit_eligible_rows(&eligible, config.phase_model) {
+    let mut fit_result = fit_eligible_rows(&eligible, config.phase_model, None);
+    // A short arc cannot constrain the phase parameter, and the free fit then
+    // wanders outside the model's validity bounds. The filter intercepts and
+    // their differences barely depend on it, so fix it at the nearest bound and
+    // refit (including clipping) rather than discarding the colors.
+    let mut clamped: Option<(f64, f64)> = None;
+    if config.force_phase_bounds {
+        if let (Ok(free), Some((low, high, _))) = (&fit_result, config.phase_model.nominal_bounds())
+        {
+            let free_value = free.values[0];
+            if free.analysis.is_fitable_unit(0)
+                && free_value.is_finite()
+                && !(low..=high).contains(&free_value)
+            {
+                let bound = free_value.clamp(low, high);
+                clamped = Some((bound, free_value));
+                fit_result = fit_eligible_rows(&eligible, config.phase_model, Some(bound));
+            }
+        }
+    }
+    let fit = match fit_result {
         Ok(fit) => fit,
         Err(FitFailure::TooManyOutliers { included }) => {
             let used = included.iter().filter(|&&value| value).count();
@@ -610,6 +638,8 @@ pub fn estimate_color_object(
 
     let (phase_param, phase_param_sigma) = match config.phase_model {
         ColorPhaseModel::C1C2 => (f64::NAN, f64::NAN),
+        // A clamped parameter is an input to the refit, not an estimate.
+        _ if clamped.is_some() => (fit.values[0], f64::NAN),
         _ => {
             let fitable = fit.analysis.is_fitable_unit(0);
             (
@@ -630,19 +660,39 @@ pub fn estimate_color_object(
     output.filter_ids = Some(active_filters);
     output.num_used_by_filter = Some(counts);
 
-    if let Some((low, high, label)) = config.phase_model.nominal_bounds() {
-        if phase_param.is_finite() && !(low..=high).contains(&phase_param) {
-            let message = format!(
-                "Fitted {label} = {phase_param:.4} for {object_id} is outside the validity bounds [{low}, {high}]"
-            );
-            if config.force_phase_bounds {
-                output.status = ColorFitStatus::PhaseParamOutOfBounds;
-                output.error = Some(message);
-                // filter_ids and counts are intentionally retained; every
-                // scientific product and pair-list is a top-level null.
-                return output;
-            }
+    // filter_ids and counts are retained on the withholding paths below; every
+    // scientific product and pair-list stays a top-level null.
+    if !fit.converged {
+        output.status = ColorFitStatus::FailedToConverge;
+        output.error = Some(format!(
+            "Phase-law fit for {object_id} stopped at its evaluation budget without converging"
+        ));
+        return output;
+    }
+    if let Some((bound, free_value)) = clamped {
+        let (low, high, label) = config
+            .phase_model
+            .nominal_bounds()
+            .expect("clamping requires bounds");
+        // The bound is the constrained optimum only if chi-square still falls
+        // when the parameter moves outward past it.
+        let gradient = fit.fixed_slope_gradient.unwrap_or(f64::NAN);
+        let outward = if bound == low {
+            gradient >= 0.0
+        } else {
+            gradient <= 0.0
+        };
+        if !outward {
+            output.status = ColorFitStatus::FailedToConverge;
+            output.error = Some(format!(
+                "Free {label} = {free_value:.4} for {object_id} is outside [{low}, {high}], but {label} = {bound} is not the bounded optimum"
+            ));
+            return output;
         }
+        output.status = ColorFitStatus::PhaseParamClamped;
+        output.error = Some(format!(
+            "Free {label} = {free_value:.4} for {object_id} is outside the validity bounds [{low}, {high}]; {label} was fixed at {bound} and the filter intercepts were refitted"
+        ));
     }
 
     output.absolute_magnitudes = Some(magnitudes);
@@ -730,6 +780,8 @@ struct ColorFitNumerics {
     reduced_chi2: f64,
     dof: isize,
     converged: bool,
+    /// d(chi2/2)/d(slope) at the solution when the slope was held fixed.
+    fixed_slope_gradient: Option<f64>,
 }
 
 struct OnceFit {
@@ -739,16 +791,20 @@ struct OnceFit {
     weighted_jacobian: DMatrix<f64>,
     model: Vec<f64>,
     converged: bool,
+    fixed_slope_gradient: Option<f64>,
 }
 
+/// Fit with iterative clipping. `fixed_slope` holds the HG/HG12* phase
+/// parameter at the given value and fits only the filter intercepts.
 fn fit_eligible_rows(
     rows: &[EligibleRow],
     phase_model: ColorPhaseModel,
+    fixed_slope: Option<f64>,
 ) -> Result<ColorFitNumerics, FitFailure> {
     let mut included = vec![true; rows.len()];
     let mut slope_guess = 0.15;
     loop {
-        let once = fit_once(rows, &included, phase_model, slope_guess)?;
+        let once = fit_once(rows, &included, phase_model, slope_guess, fixed_slope)?;
         if phase_model != ColorPhaseModel::C1C2 {
             slope_guess = once.values[0];
         }
@@ -807,6 +863,7 @@ fn fit_eligible_rows(
             reduced_chi2,
             dof,
             converged: once.converged,
+            fixed_slope_gradient: once.fixed_slope_gradient,
         });
     }
 }
@@ -830,6 +887,7 @@ fn fit_once(
     included: &[bool],
     phase_model: ColorPhaseModel,
     slope_guess: f64,
+    fixed_slope: Option<f64>,
 ) -> Result<OnceFit, FitFailure> {
     let filters = active_filters(rows, included);
     if filters.is_empty() {
@@ -882,11 +940,12 @@ fn fit_once(
             weighted_jacobian: matrix,
             model,
             converged: true,
+            fixed_slope_gradient: None,
         });
     }
 
     let mut values = DVector::zeros(width);
-    values[0] = slope_guess;
+    values[0] = fixed_slope.unwrap_or(slope_guess);
     for (filter, &band_index) in &filter_index {
         let matching = included_indices
             .iter()
@@ -908,7 +967,23 @@ fn fit_once(
     let mut nfev = 1usize;
     let mut radius = 0.0_f64;
     let mut alpha = 0.0_f64;
-    let mut converged = false;
+    if let Some(slope) = fixed_slope {
+        // With the phase parameter fixed the model is linear, and each
+        // intercept is the weighted mean of its phase-corrected magnitudes.
+        let mut sums = vec![(0.0_f64, 0.0_f64); filters.len()];
+        for &index in &included_indices {
+            let row = &rows[index];
+            let (correction, _) = phase_correction(phase_model, row.alpha_deg, slope)?;
+            let weight = 1.0 / (row.sigma * row.sigma);
+            let band_index = filter_index[row.filter_id.as_str()];
+            sums[band_index].0 += weight * (row.reduced_magnitude - correction);
+            sums[band_index].1 += weight;
+        }
+        for (band_index, (weighted_sum, weight_sum)) in sums.into_iter().enumerate() {
+            values[n_phase + band_index] = weighted_sum / weight_sum;
+        }
+    }
+    let mut converged = fixed_slope.is_some();
     let mut current = nonlinear_residual_jacobian(
         rows,
         &included_indices,
@@ -917,7 +992,7 @@ fn fit_once(
         phase_model,
         &values,
     )?;
-    'iterations: while nfev < max_nfev {
+    'iterations: while fixed_slope.is_none() && nfev < max_nfev {
         let (residual, jacobian) = (&current.0, &current.1);
         let gradient = jacobian.transpose() * residual;
         if gradient.amax() <= GTOL {
@@ -1031,7 +1106,7 @@ fn fit_once(
 
     // Recompute at the accepted solution, and construct an all-row model used
     // by clipping while keeping the Jacobian restricted to included rows.
-    let (_, weighted_jacobian) = nonlinear_residual_jacobian(
+    let (residual, mut weighted_jacobian) = nonlinear_residual_jacobian(
         rows,
         &included_indices,
         &filters,
@@ -1039,6 +1114,14 @@ fn fit_once(
         phase_model,
         &values,
     )?;
+    // A fixed phase parameter is not estimated: record the chi-square slope
+    // along it, then drop its column so rank, degrees of freedom, and the
+    // covariance describe the intercepts alone.
+    let fixed_slope_gradient = fixed_slope.map(|_| {
+        let gradient = weighted_jacobian.column(0).dot(&residual);
+        weighted_jacobian.column_mut(0).fill(0.0);
+        gradient
+    });
     let model = rows
         .iter()
         .map(|row| {
@@ -1056,6 +1139,7 @@ fn fit_once(
         weighted_jacobian,
         model,
         converged,
+        fixed_slope_gradient,
     })
 }
 
@@ -1964,8 +2048,8 @@ mod tests {
         // Frozen NumPy 2.4 matrix_rank cases around
         // s_max * max(rows, columns) * eps: the third singular direction is
         // retained at 1e-13 degrees and discarded at 1e-14 degrees.
-        let above = fit_eligible_rows(&make_rows(1.0e-13), ColorPhaseModel::C1C2).unwrap();
-        let below = fit_eligible_rows(&make_rows(1.0e-14), ColorPhaseModel::C1C2).unwrap();
+        let above = fit_eligible_rows(&make_rows(1.0e-13), ColorPhaseModel::C1C2, None).unwrap();
+        let below = fit_eligible_rows(&make_rows(1.0e-14), ColorPhaseModel::C1C2, None).unwrap();
         assert_eq!(above.analysis.rank, 3);
         assert_eq!(below.analysis.rank, 2);
     }
@@ -1978,7 +2062,7 @@ mod tests {
             alpha_deg,
             filter_id: "SDSS_g".to_string(),
         });
-        let fit = fit_eligible_rows(&rows, ColorPhaseModel::Hg).unwrap();
+        let fit = fit_eligible_rows(&rows, ColorPhaseModel::Hg, None).unwrap();
 
         // scipy.optimize.least_squares (SciPy 1.17.1) exhausts its default
         // 100 * n evaluation budget for this runaway solution. Its frozen
@@ -1991,26 +2075,78 @@ mod tests {
         assert!((fit.chi2 - 23_457.550_49).abs() < 0.1);
     }
 
-    #[test]
-    fn forced_bounds_retain_only_filter_and_count_lists() {
-        let data = data();
+    fn two_filter_rows(slope: f64) -> Vec<ColorObservation> {
         let mut rows = Vec::new();
         for alpha in [5.0, 10.0, 20.0, 30.0, 40.0] {
-            rows.push(observation(
-                "SDSS_g",
-                alpha,
-                18.0 + hg_correction(alpha, 1.2).0,
-                0.02,
-            ));
+            let correction = hg_correction(alpha, slope).0;
+            rows.push(observation("SDSS_g", alpha, 18.0 + correction, 0.02));
+            rows.push(observation("SDSS_r", alpha, 17.5 + correction, 0.02));
         }
+        rows
+    }
+
+    #[test]
+    fn forced_bounds_clamp_the_phase_parameter_and_keep_colors() {
+        let data = data();
+        let rows = two_filter_rows(1.2);
+        let free = estimate_color_object(&data, "x", &rows, &config(ColorPhaseModel::Hg));
+        assert_eq!(free.status, ColorFitStatus::Ok);
+        assert!(free.phase_param.unwrap() > 1.0);
+
         let mut cfg = config(ColorPhaseModel::Hg);
         cfg.force_phase_bounds = true;
         let fit = estimate_color_object(&data, "x", &rows, &cfg);
-        assert_eq!(fit.status, ColorFitStatus::PhaseParamOutOfBounds);
+        assert_eq!(fit.status, ColorFitStatus::PhaseParamClamped);
+        assert!(fit.error.as_deref().unwrap().contains("fixed at 1"));
+        assert_eq!(fit.phase_param, Some(1.0));
+        assert!(fit.phase_param_sigma.unwrap().is_nan());
+        assert_eq!(fit.converged, Some(true));
+        // Only the two intercepts are estimated.
+        assert_eq!(fit.rank, Some(2));
+        assert_eq!(fit.dof, Some(8));
+        assert_eq!(fit.absolute_magnitudes.as_ref().unwrap().len(), 2);
+        // Both filters share every phase angle, so the color does not depend
+        // on where the phase parameter is fixed.
+        let color = fit.colors.as_ref().unwrap()[0];
+        assert!((color - 0.5).abs() < 1.0e-9, "{color}");
+        assert!(fit.color_sigmas.as_ref().unwrap()[0].is_finite());
+        assert!((color - free.colors.as_ref().unwrap()[0]).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn forced_bounds_leave_an_in_bounds_fit_untouched() {
+        let data = data();
+        let rows = two_filter_rows(0.3);
+        let free = estimate_color_object(&data, "x", &rows, &config(ColorPhaseModel::Hg));
+        let mut cfg = config(ColorPhaseModel::Hg);
+        cfg.force_phase_bounds = true;
+        let forced = estimate_color_object(&data, "x", &rows, &cfg);
+        assert_eq!(forced.status, ColorFitStatus::Ok);
+        assert_eq!(forced, free);
+    }
+
+    #[test]
+    fn nonconverged_fit_is_not_ok_and_withholds_products() {
+        let data = data();
+        // Same runaway layout as the SciPy evaluation-budget test above.
+        let rows = [1.0, 3.0, 5.0, 10.0, 20.0, 30.0, 50.0, 80.0]
+            .map(|alpha| observation("SDSS_g", alpha, 18.0 - 0.1 * alpha, 0.05));
+        let fit = estimate_color_object(&data, "x", &rows, &config(ColorPhaseModel::Hg));
+        assert_eq!(fit.status, ColorFitStatus::FailedToConverge);
+        assert_eq!(fit.converged, Some(false));
+        assert!(fit.error.is_some());
         assert!(fit.filter_ids.is_some());
         assert!(fit.num_used_by_filter.is_some());
         assert!(fit.absolute_magnitudes.is_none());
         assert!(fit.colors.is_none());
-        assert!(fit.phase_param.unwrap() > 1.0);
+
+        // The runaway heads past the upper bound, so the bounded fit is
+        // well-defined and reports the intercept.
+        let mut cfg = config(ColorPhaseModel::Hg);
+        cfg.force_phase_bounds = true;
+        let forced = estimate_color_object(&data, "x", &rows, &cfg);
+        assert_eq!(forced.status, ColorFitStatus::PhaseParamClamped);
+        assert_eq!(forced.phase_param, Some(1.0));
+        assert!(forced.absolute_magnitudes.is_some());
     }
 }
