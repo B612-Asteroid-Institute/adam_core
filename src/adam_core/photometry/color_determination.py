@@ -136,7 +136,7 @@ def estimate_colors(
     phi_type: Literal["HG12star", "HG", "c1c2"],
     force_g_bounds: bool = True,
     color_term_composition: BandpassComposition | None = None,
-    strict_band_mapping: bool = False,
+    strict_band_mapping: bool = True,
     filter_projection: Mapping[str, str] | None = None,
 ) -> ColorFit:
     """Estimate canonical-filter absolute magnitudes and colors per object.
@@ -180,9 +180,13 @@ def estimate_colors(
         Reflectance template ID or ``(weight_C, weight_S)`` mix required by
         ``filter_projection``. It is invalid without an explicit projection.
     strict_band_mapping
-        Disable only generic SDSS/PS1 fallback mapping. Canonical IDs and exact
-        observatory mappings remain accepted; unresolved rows are counted as
-        unsupported instead of aborting the batch.
+        If true (default), disable the generic SDSS/PS1 fallback mapping.
+        Canonical IDs and exact observatory mappings remain accepted;
+        unresolved rows are counted as unsupported instead of aborting the
+        batch. The fallback guesses a filter from the band letter alone and is
+        case-insensitive: Gaia ``G`` would be fitted as ``SDSS_g``. Colors are
+        per-filter quantities, so pass ``False`` only when the reported generic
+        bands are known to be SDSS/PS1-like.
     filter_projection
         Explicit canonical source-to-target mapping. Only listed sources are
         eligible, including identity edges; Rust converts using

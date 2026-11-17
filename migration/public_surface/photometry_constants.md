@@ -37,7 +37,7 @@ Rust exposes `ColorFitStatus` as a documented non-exhaustive enum and serializes
 
 ### Filter resolution and eligibility
 
-Strict and non-strict modes share the magnitude resolver's precedence: canonical filter ID, exact `(observatory_code, reported_band)` mapping, then optional generic SDSS/PS1 fallback. Color estimation differs at the failure boundary: null, unresolved, and strict-disabled fallback filters are skipped into `num_unsupported_filter` rather than raising for the batch.
+Strict mode is the Python facade default, because a generic fallback guess becomes its own fitted intercept. Strict and non-strict modes share the magnitude resolver's precedence: canonical filter ID, exact `(observatory_code, reported_band)` mapping, then optional generic SDSS/PS1 fallback. Color estimation differs at the failure boundary: null, unresolved, and strict-disabled fallback filters are skipped into `num_unsupported_filter` rather than raising for the batch.
 
 Native mode is the default and fits every finite-valid observation in each resolved canonical filter as a separate intercept. It replaces the retired legacy solver's same-letter `g/i/r/u` pooling and allow-list. The retention denominator is exactly the valid, mapped native rows. If that set is empty, status is `no_usable_photometry`.
 

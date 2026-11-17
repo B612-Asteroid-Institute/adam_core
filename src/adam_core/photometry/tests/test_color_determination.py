@@ -427,16 +427,17 @@ def test_strict_mapping_accounts_for_generic_fallback() -> None:
         pa.array(stations, type=observations.observatory_code.type),
     ).set_column("filter", pa.array(bands, type=observations.filter.type))
 
-    loose = _row(estimate_colors(observations, orbits, "c1c2", force_g_bounds=False))
-    strict = _row(
+    loose = _row(
         estimate_colors(
             observations,
             orbits,
             "c1c2",
             force_g_bounds=False,
-            strict_band_mapping=True,
+            strict_band_mapping=False,
         )
     )
+    # Strict mapping is the default.
+    strict = _row(estimate_colors(observations, orbits, "c1c2", force_g_bounds=False))
     assert loose["num_unsupported_filter"] == 0
     assert strict["num_unsupported_filter"] == 1
     assert loose["num_used"] == strict["num_used"] + 1

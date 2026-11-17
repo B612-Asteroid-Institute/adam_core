@@ -1382,7 +1382,7 @@ fn color_composition_from_transport(
     mpc_obscodes_json,
     phi_type,
     force_g_bounds=true,
-    strict_band_mapping=false,
+    strict_band_mapping=true,
     projection=None,
     template_id=None,
     mix=None
