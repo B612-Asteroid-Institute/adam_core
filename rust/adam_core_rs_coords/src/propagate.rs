@@ -284,7 +284,7 @@ fn universal_kepler_f64(
 /// The universal Kepler function is monotone (`F'(chi) = r > 0`) and its
 /// root has the sign of `dt`.  A doubling search therefore provides a strict
 /// bracket. Newton steps are accepted only while they remain in the bracket;
-/// while the residual is still more than eight times the target, if four
+/// while the residual is still more than eight times the target, if two
 /// accepted steps fail to halve that bracket, the next step is bisection. This
 /// progress rule preserves fast local Newton convergence while preventing its
 /// O(anomaly) exponential-side crawl.
@@ -506,7 +506,7 @@ fn solve_hyperbolic_chi_f64(
             if newton.is_finite()
                 && newton > lo
                 && newton < hi
-                && (!on_exponential_tail || newton_steps_without_halving < 4)
+                && (!on_exponential_tail || newton_steps_without_halving < 2)
             {
                 next = newton;
                 if on_exponential_tail {
@@ -1425,6 +1425,70 @@ mod tests {
                 );
                 assert!(
                     diagnostics.iterations <= 21,
+                    "budget {max_iter}, row {row}: {diagnostics:?}"
+                );
+                for component in 0..6 {
+                    assert!(
+                        (state[component] - reference[component]).abs() < 2.0e-12,
+                        "budget {max_iter}, row {row}, component {component}: {} vs {}",
+                        state[component],
+                        reference[component]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strongly_hyperbolic_two_step_progress_preserves_budget_twenty_success() {
+        // This deterministic perihelion fixture is a shipping-0.6.1 budget-20
+        // success that the four-step progress window regressed. The first row
+        // creates the continuation hint for the second, formerly failing row.
+        // Vectors are independent CSPICE N0067 `prop2b` results.
+        let orbit = [
+            0.028018593914667947,
+            0.006628759678104042,
+            0.0032761775728826948,
+            -0.011844127587016882,
+            0.13805672161692084,
+            0.03515702593491441,
+        ];
+        let dts = [0.4317458425491185, 647.8902312904486];
+        let expected = [
+            [
+                0.006101304740927499,
+                0.052779532432411264,
+                0.014031141970291655,
+                -0.0656835004990865,
+                0.07865901984223939,
+                0.016756969504331715,
+            ],
+            [
+                -8.294126658698778,
+                1.8367125146390937,
+                0.015717279876231394,
+                -0.008944628326106463,
+                0.001504925618264819,
+                -0.00010649327019525824,
+            ],
+        ];
+
+        for max_iter in [20, 30, 40, 50, 100, 1000] {
+            let (states, convergence) =
+                propagate_2body_along_arc_with_diagnostics(orbit, &dts, MU_SUN, max_iter, 1.0e-14);
+            for (row, ((state, diagnostics), reference)) in states
+                .iter()
+                .zip(convergence.iter())
+                .zip(expected.iter())
+                .enumerate()
+            {
+                assert_eq!(
+                    diagnostics.status,
+                    ChiConvergenceStatus::Converged,
+                    "budget {max_iter}, row {row}: {diagnostics:?}"
+                );
+                assert!(
+                    diagnostics.iterations <= 20,
                     "budget {max_iter}, row {row}: {diagnostics:?}"
                 );
                 for component in 0..6 {

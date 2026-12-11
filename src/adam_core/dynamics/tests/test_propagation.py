@@ -345,6 +345,82 @@ def test_propagate_2body_warm_hint_window_matches_cspice_at_public_budgets(
         np.testing.assert_array_less(errors, 1e-10)
 
 
+@pytest.mark.parametrize("max_iter", [20, 30, 40, 50, 100, 1000])
+def test_propagate_2body_two_step_progress_preserves_budget_twenty_success(
+    max_iter: int,
+) -> None:
+    """Preserve shipping's budget-20 success while safeguarding warm hints."""
+    # Deterministic review fixture for a shipping-0.6.1 success regressed by
+    # the four-step progress window. The fixed vectors are independent CSPICE
+    # N0067 `prop2b` results.
+    state = np.array(
+        [
+            0.028018593914667947,
+            0.006628759678104042,
+            0.0032761775728826948,
+            -0.011844127587016882,
+            0.13805672161692084,
+            0.03515702593491441,
+        ],
+        dtype=np.float64,
+    )
+    dts = np.array([0.4317458425491185, 647.8902312904486])
+    expected = np.array(
+        [
+            [
+                0.006101304740927499,
+                0.052779532432411264,
+                0.014031141970291655,
+                -0.0656835004990865,
+                0.07865901984223939,
+                0.016756969504331715,
+            ],
+            [
+                -8.294126658698778,
+                1.8367125146390937,
+                0.015717279876231394,
+                -0.008944628326106463,
+                0.001504925618264819,
+                -0.00010649327019525824,
+            ],
+        ],
+        dtype=np.float64,
+    )
+    t0 = 60000.0
+    orbits = Orbits.from_kwargs(
+        orbit_id=["two-step-progress"],
+        object_id=["two-step-progress"],
+        coordinates=CartesianCoordinates.from_kwargs(
+            x=[state[0]],
+            y=[state[1]],
+            z=[state[2]],
+            vx=[state[3]],
+            vy=[state[4]],
+            vz=[state[5]],
+            time=Timestamp.from_mjd([t0], scale="tdb"),
+            origin=Origin.from_kwargs(code=["SUN"]),
+            frame="ecliptic",
+        ),
+    )
+
+    propagated = propagate_2body(
+        orbits,
+        Timestamp.from_mjd(t0 + dts, scale="tdb"),
+        max_iter=max_iter,
+        max_processes=1,
+    )
+    actual = np.asarray(propagated.coordinates.values, dtype=np.float64)
+    assert np.isfinite(actual).all()
+    for actual_row, expected_row in zip(actual, expected):
+        errors = [
+            np.linalg.norm(actual_row[:3] - expected_row[:3])
+            / np.linalg.norm(expected_row[:3]),
+            np.linalg.norm(actual_row[3:] - expected_row[3:])
+            / np.linalg.norm(expected_row[3:]),
+        ]
+        np.testing.assert_array_less(errors, 1e-10)
+
+
 def test__propagate_2body_single_roundtrip_elliptical(orbital_elements):
     orbital_elements = orbital_elements[orbital_elements["e"] < 1.0]
     origin = Origin.from_kwargs(code=["SUN"] * len(orbital_elements))

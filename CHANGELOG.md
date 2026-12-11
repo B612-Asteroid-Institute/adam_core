@@ -11,8 +11,10 @@ This file contains notable changes in adam-core
   continuation. It avoids Stumpff overflow, preserves `Dual` derivatives, and
   treats a scaled time target that underflows to zero as the identity. The
   progress trigger uses the residual/target ratio across the full accepted
-  warm-hint range, without an unprotected dimensionless-anomaly interval. On
-  this path, diagnostic `iterations` exclude bracketing and derivative-polish work;
+  warm-hint range, without an unprotected dimensionless-anomaly interval, and
+  forces bisection after two exponential-tail Newton steps fail to halve the
+  bracket. On this path, diagnostic `iterations` exclude bracketing and
+  derivative-polish work;
   `tol` is a relative step bound, and convergence may instead occur at the f64
   formulation-noise floor or representable bracket width. Rare near-rectilinear
   and impact geometries can therefore be formulation-noise-limited even with a
