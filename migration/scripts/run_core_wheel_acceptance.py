@@ -16,6 +16,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SMOKE_SCRIPT = REPO_ROOT / "migration" / "scripts" / "core_wheel_smoke.py"
+VERSION_HELPER_SCRIPT = REPO_ROOT / "migration" / "scripts" / "write_maturin_version.py"
 
 
 class CommandFailed(RuntimeError):
@@ -211,6 +212,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise AssertionError("accepted wheel copy does not match its source")
     copied_smoke = invocation / SMOKE_SCRIPT.name
     shutil.copy2(SMOKE_SCRIPT, copied_smoke)
+    shutil.copy2(VERSION_HELPER_SCRIPT, invocation / VERSION_HELPER_SCRIPT.name)
 
     _run(
         "create_runtime_venv",

@@ -135,6 +135,90 @@ def _valid_runtime_identity(site_packages: Path) -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize(
+    ("python_version", "native_version"),
+    [
+        ("0.8.1a1", "0.8.1-alpha.1"),
+        ("0.8.1b2", "0.8.1-beta.2"),
+        ("0.8.1rc1", "0.8.1-rc.1"),
+    ],
+)
+def test_runtime_identity_accepts_documented_cargo_prerelease_forms(
+    tmp_path: Path, python_version: str, native_version: str
+) -> None:
+    values = _valid_runtime_identity(tmp_path / "site-packages")
+    values.update(
+        expected_version=python_version,
+        distribution_version=python_version,
+        python_package_version=python_version,
+        native_version=native_version,
+    )
+
+    core_wheel_smoke._validate_runtime_identity(**values)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("expected_version", "0.8.1rc2"),
+        ("distribution_version", "0.8.1rc2"),
+        ("python_package_version", "0.8.1rc2"),
+        ("native_version", "0.8.1-rc.2"),
+        ("native_version", "0.8.2-rc.1"),
+        ("native_version", "0.8.1rc1"),
+        ("native_version", "0.8.1-pre.1"),
+    ],
+)
+def test_runtime_identity_rejects_prerelease_mismatches_and_invalid_native_forms(
+    tmp_path: Path, key: str, value: str
+) -> None:
+    values = _valid_runtime_identity(tmp_path / "site-packages")
+    values.update(
+        expected_version="0.8.1rc1",
+        distribution_version="0.8.1rc1",
+        python_package_version="0.8.1rc1",
+        native_version="0.8.1-rc.1",
+    )
+    values[key] = value
+
+    with pytest.raises(AssertionError, match="versions differ"):
+        core_wheel_smoke._validate_runtime_identity(**values)  # type: ignore[arg-type]
+
+
+def test_runtime_identity_preserves_version_mismatch_diagnostic(
+    tmp_path: Path,
+) -> None:
+    values = _valid_runtime_identity(tmp_path / "site-packages")
+    values.update(
+        expected_version="0.8.1rc1",
+        distribution_version="0.8.1rc1",
+        python_package_version="0.8.1rc1",
+        native_version="0.8.1-rc.2",
+    )
+
+    with pytest.raises(AssertionError) as error:
+        core_wheel_smoke._validate_runtime_identity(**values)  # type: ignore[arg-type]
+    assert str(error.value) == (
+        "Core expected/distribution/Python/native versions differ: "
+        "['0.8.1-rc.2', '0.8.1rc1']"
+    )
+
+
+def test_runtime_identity_rejects_equal_but_invalid_version_forms(
+    tmp_path: Path,
+) -> None:
+    values = _valid_runtime_identity(tmp_path / "site-packages")
+    values.update(
+        expected_version="0.8.1-pre.1",
+        distribution_version="0.8.1-pre.1",
+        python_package_version="0.8.1-pre.1",
+        native_version="0.8.1-pre.1",
+    )
+
+    with pytest.raises(AssertionError, match="versions differ"):
+        core_wheel_smoke._validate_runtime_identity(**values)  # type: ignore[arg-type]
+
+
 def test_runtime_identity_requires_installed_paths_python_versions_and_commit(
     tmp_path: Path,
 ) -> None:
