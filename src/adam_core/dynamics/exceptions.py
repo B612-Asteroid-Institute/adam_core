@@ -14,6 +14,11 @@ class DynamicsNumericalError(RuntimeError):
     reason: str
     context: dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        # Exception pickling reconstructs the instance from .args, which would
+        # otherwise be empty when this dataclass is constructed with keywords.
+        super().__init__(self.stage, self.reason, self.context)
+
     def __str__(self) -> str:
         details = ", ".join(f"{k}={v!r}" for k, v in sorted(self.context.items()))
         if details:
