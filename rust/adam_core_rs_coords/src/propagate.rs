@@ -284,9 +284,10 @@ fn universal_kepler_f64(
 /// The universal Kepler function is monotone (`F'(chi) = r > 0`) and its
 /// root has the sign of `dt`.  A doubling search therefore provides a strict
 /// bracket. Newton steps are accepted only while they remain in the bracket;
-/// on the exponential tail, if four accepted steps fail to halve that bracket,
-/// the next step is bisection. This progress rule preserves fast local Newton
-/// convergence while preventing its O(anomaly) exponential-side crawl.
+/// while the residual is still more than eight times the target, if four
+/// accepted steps fail to halve that bracket, the next step is bisection. This
+/// progress rule preserves fast local Newton convergence while preventing its
+/// O(anomaly) exponential-side crawl.
 /// Locating the root in f64 is intentional: bisection branch history has no
 /// meaningful derivative. Generic callers install the implicit derivative
 /// with a Newton polish after this function returns.
@@ -478,10 +479,13 @@ fn solve_hyperbolic_chi_f64(
             newton_steps_without_halving = 0;
         }
         // In the exponential crawl, |F| is many times the finite target while
-        // Newton advances by only O(1) in beta*chi. Near the root, even a
-        // narrow warm-start correction need not halve the (often much wider)
-        // global bracket, so do not penalize normal local Newton convergence.
-        let on_exponential_tail = beta * chi.abs() > 32.0 && f.abs() > 8.0 * target.abs();
+        // Newton advances by only O(1) in beta*chi. Use that residual ratio
+        // directly: warm hints are accepted through beta*|chi|=50, so an
+        // anomaly threshold would leave the lower part of that window able to
+        // crawl. Near the root, |F| is small enough that local Newton
+        // convergence is not penalized merely because the global bracket is
+        // wide.
+        let on_exponential_tail = f.abs() > 8.0 * target.abs();
         // A sign-changing bracket this narrow has isolated the root to the
         // representable precision of chi even when cancellation prevents F
         // itself from reaching the residual floor.
@@ -1366,6 +1370,71 @@ mod tests {
                     state.iter().all(|value| value.is_finite()),
                     "budget {max_iter}, row {row}: {state:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn strongly_hyperbolic_warm_hint_window_converges_at_low_budgets() {
+        // Independent CSPICE `prop2b` oracle (N0067) for a deterministic
+        // small-perihelion arc from the review's warm-hint-window generator.
+        // The first row's continuation hint puts beta*|chi| ~= 34.4 for the
+        // second row. With progress enforced only above 32, Newton then
+        // crawled below that threshold and exhausted 20- and 30-step budgets.
+        let orbit = [
+            -0.0001951644047708959,
+            0.004460831684162049,
+            -0.0038062005486500633,
+            -0.282164379507382,
+            0.08991394103741264,
+            0.11641734316110189,
+        ];
+        let dts = [0.004678765215941115, 10.479219785027261];
+        let expected = [
+            [
+                -1.5053267643414686e-3,
+                4.8086538510322165e-3,
+                -3.2040815212202706e-3,
+                -2.764664396106384e-1,
+                5.86527843263347e-2,
+                1.4008501819988017e-1,
+            ],
+            [
+                -1.057953009160989e-1,
+                -3.7061845188682197e-1,
+                4.009242993214096e-1,
+                -4.303667150219837e-3,
+                -2.6807979518533476e-2,
+                2.667547093160639e-2,
+            ],
+        ];
+
+        for max_iter in [20, 30, 40, 50, 100, 1000] {
+            let (states, convergence) =
+                propagate_2body_along_arc_with_diagnostics(orbit, &dts, MU_SUN, max_iter, 1.0e-14);
+            for (row, ((state, diagnostics), reference)) in states
+                .iter()
+                .zip(convergence.iter())
+                .zip(expected.iter())
+                .enumerate()
+            {
+                assert_eq!(
+                    diagnostics.status,
+                    ChiConvergenceStatus::Converged,
+                    "budget {max_iter}, row {row}: {diagnostics:?}"
+                );
+                assert!(
+                    diagnostics.iterations <= 21,
+                    "budget {max_iter}, row {row}: {diagnostics:?}"
+                );
+                for component in 0..6 {
+                    assert!(
+                        (state[component] - reference[component]).abs() < 2.0e-12,
+                        "budget {max_iter}, row {row}, component {component}: {} vs {}",
+                        state[component],
+                        reference[component]
+                    );
+                }
             }
         }
     }

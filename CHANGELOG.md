@@ -9,12 +9,15 @@ This file contains notable changes in adam-core
 - Strongly hyperbolic universal-variable propagation uses a finite bracket and
   progress-safeguarded Newton/bisection solve, including arc and light-time
   continuation. It avoids Stumpff overflow, preserves `Dual` derivatives, and
-  treats a scaled time target that underflows to zero as the identity. On this
-  path, diagnostic `iterations` exclude bracketing and derivative-polish work;
+  treats a scaled time target that underflows to zero as the identity. The
+  progress trigger uses the residual/target ratio across the full accepted
+  warm-hint range, without an unprotected dimensionless-anomaly interval. On
+  this path, diagnostic `iterations` exclude bracketing and derivative-polish work;
   `tol` is a relative step bound, and convergence may instead occur at the f64
   formulation-noise floor or representable bracket width. Rare near-rectilinear
   and impact geometries can therefore be formulation-noise-limited even with a
-  `Converged` status.
+  `Converged` status. Finite bracketing and generic derivative polish add
+  measurable work to already healthy strongly hyperbolic rows.
 - High-level two-body propagation now fails fast with the typed
   `non_finite_output_state` reason whenever any reconstructed state is
   non-finite, including legacy conics whose solver also reports
