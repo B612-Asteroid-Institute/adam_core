@@ -16,6 +16,19 @@ pub enum ChiConvergenceStatus {
     MaxIterations,
 }
 
+/// Diagnostics for one universal-anomaly solve.
+///
+/// On the strongly hyperbolic safeguarded path, `iterations` counts root-solve
+/// evaluations after bracketing; it excludes bracket expansion and up to three
+/// generic Newton polishes used to install `Dual` derivatives. The requested
+/// `tol` is a relative step bound, `tol * (1 + |chi|)`, on this path. A solve
+/// may also converge at the f64 residual-noise floor or when its sign-changing
+/// bracket reaches representable width. In rare near-rectilinear/impact
+/// geometries, cancellation in the f64 formulation can make that floor much
+/// larger than input sensitivity; `Converged` then means the implemented
+/// equation cannot make representable progress, not a universal state-error
+/// guarantee. Legacy conics retain their historical iteration and
+/// absolute-tolerance semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChiConvergence {
     pub iterations: usize,
@@ -270,11 +283,15 @@ fn universal_kepler_f64(
 ///
 /// The universal Kepler function is monotone (`F'(chi) = r > 0`) and its
 /// root has the sign of `dt`.  A doubling search therefore provides a strict
-/// bracket, after which Newton steps are accepted only while they remain in
-/// that bracket; otherwise the next step is bisection.  Locating the root in
-/// f64 is intentional: bisection branch history has no meaningful derivative.
-/// Generic callers install the implicit derivative with a Newton polish after
-/// this function returns.
+/// bracket. Newton steps are accepted only while they remain in the bracket;
+/// on the exponential tail, if four accepted steps fail to halve that bracket,
+/// the next step is bisection. This progress rule preserves fast local Newton
+/// convergence while preventing its O(anomaly) exponential-side crawl.
+/// Locating the root in f64 is intentional: bisection branch history has no
+/// meaningful derivative. Generic callers install the implicit derivative
+/// with a Newton polish after this function returns.
+#[cold]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn solve_hyperbolic_chi_f64(
     r_mag: f64,
@@ -315,6 +332,17 @@ fn solve_hyperbolic_chi_f64(
 
     let dt_sign = dt.signum();
     let target = sqrt_mu * dt;
+    // A finite, non-zero dt can underflow when scaled by sqrt(mu). The
+    // representable universal-Kepler equation is then exactly the identity.
+    if target == 0.0 {
+        return (
+            0.0,
+            ChiConvergence {
+                iterations: 0,
+                status: ChiConvergenceStatus::Converged,
+            },
+        );
+    }
     let beta = (-alpha).sqrt();
     // Start from the smallest positive, dimensionally valid estimate.  The
     // ballistic estimate is the exact Newton step from chi=0; a safe caller
@@ -389,11 +417,28 @@ fn solve_hyperbolic_chi_f64(
     } else {
         (outer, 0.0)
     };
-    let mut chi = if chi_hint.is_finite() && chi_hint > lo && chi_hint < hi {
+    // A continuation hint may cross dt=0 or become unusable across a long
+    // gap. Fall back first to the historical cold hint when it is safely
+    // inside the finite bracket, then to the finite bracket midpoint.
+    let cold_hint = sqrt_mu * alpha.abs() * dt;
+    let mut chi = if chi_hint.is_finite()
+        && chi_hint * dt_sign > 0.0
+        && hint_arg <= 50.0
+        && chi_hint >= lo
+        && chi_hint <= hi
+    {
         chi_hint
+    } else if cold_hint.is_finite()
+        && cold_hint * dt_sign > 0.0
+        && cold_hint >= lo
+        && cold_hint <= hi
+    {
+        cold_hint
     } else {
-        outer
+        0.5 * (lo + hi)
     };
+    let mut progress_width = hi - lo;
+    let mut newton_steps_without_halving = 0_usize;
     for iteration in 0..=max_iter {
         let (f, fp, scale) = universal_kepler_f64(r_mag, rv, sqrt_mu, alpha, dt, chi);
         let iterations = iteration.saturating_add(1);
@@ -427,10 +472,20 @@ fn solve_hyperbolic_chi_f64(
         } else {
             lo = chi;
         }
+        let bracket_width = hi - lo;
+        if bracket_width <= 0.5 * progress_width {
+            progress_width = bracket_width;
+            newton_steps_without_halving = 0;
+        }
+        // In the exponential crawl, |F| is many times the finite target while
+        // Newton advances by only O(1) in beta*chi. Near the root, even a
+        // narrow warm-start correction need not halve the (often much wider)
+        // global bracket, so do not penalize normal local Newton convergence.
+        let on_exponential_tail = beta * chi.abs() > 32.0 && f.abs() > 8.0 * target.abs();
         // A sign-changing bracket this narrow has isolated the root to the
         // representable precision of chi even when cancellation prevents F
         // itself from reaching the residual floor.
-        if hi - lo <= 4.0 * f64::EPSILON * (1.0 + chi.abs()) {
+        if bracket_width <= 4.0 * f64::EPSILON * (1.0 + chi.abs()) {
             return (
                 chi,
                 ChiConvergence {
@@ -439,13 +494,27 @@ fn solve_hyperbolic_chi_f64(
                 },
             );
         }
-        let mut next = if fp.is_finite() && fp > 0.0 {
-            chi - f / fp
+        let midpoint = 0.5 * (lo + hi);
+        let mut next = midpoint;
+        if fp.is_finite() && fp > 0.0 {
+            let newton_step = f / fp;
+            let newton = chi - newton_step;
+            if newton.is_finite()
+                && newton > lo
+                && newton < hi
+                && (!on_exponential_tail || newton_steps_without_halving < 4)
+            {
+                next = newton;
+                if on_exponential_tail {
+                    newton_steps_without_halving += 1;
+                } else {
+                    newton_steps_without_halving = 0;
+                }
+            } else {
+                newton_steps_without_halving = 0;
+            }
         } else {
-            0.5 * (lo + hi)
-        };
-        if !next.is_finite() || next <= lo || next >= hi {
-            next = 0.5 * (lo + hi);
+            newton_steps_without_halving = 0;
         }
         chi = next;
     }
@@ -514,6 +583,56 @@ pub fn calc_chi_with_init<T: Scalar>(
     (chi, stumpff)
 }
 
+#[cold]
+#[inline(never)]
+fn calc_hyperbolic_chi_c2_c3_with_init_diagnostics<T: Scalar>(
+    consts: &OrbitConstants<T>,
+    dt: T,
+    chi_init: T,
+    max_iter: usize,
+    tol: f64,
+) -> (T, T, T, ChiConvergence) {
+    let (chi_value, mut convergence) = solve_hyperbolic_chi_f64(
+        consts.r_mag.re(),
+        consts.rv.re(),
+        consts.sqrt_mu.re(),
+        consts.alpha.re(),
+        dt.re(),
+        chi_init.re(),
+        max_iter,
+        tol,
+    );
+    let mut chi = T::from_f64(chi_value);
+    if convergence.status == ChiConvergenceStatus::Converged {
+        // Bisection choices are intentionally made in f64. Newton polishing
+        // in T installs the implicit-function derivatives of the converged
+        // root for Dual covariance propagation. Value-only f64 callers may
+        // repeat one final evaluation; keeping this generic preserves the
+        // exact covariance path without runtime fallback or specialization.
+        for _ in 0..3 {
+            let (f, fp, _, _) = universal_kepler_c2_c3(consts, dt, chi);
+            if !(fp.re().is_finite() && fp.re() > 0.0) {
+                convergence.status = ChiConvergenceStatus::ZeroDerivative;
+                break;
+            }
+            let step = f / fp;
+            if !(step.re().is_finite() && step.re().abs() <= 0.5 * (1.0 + chi_value.abs())) {
+                convergence.status = ChiConvergenceStatus::MaxIterations;
+                break;
+            }
+            chi -= step;
+            if step.re().abs()
+                <= tol * (1.0 + chi.re().abs()) + 8.0 * f64::EPSILON * (1.0 + chi.re().abs())
+            {
+                break;
+            }
+        }
+    }
+    let (_, _, c2, c3) = universal_kepler_c2_c3(consts, dt, chi);
+    (chi, c2, c3, convergence)
+}
+
+#[inline(always)]
 fn calc_chi_c2_c3_with_init_diagnostics<T: Scalar>(
     consts: &OrbitConstants<T>,
     dt: T,
@@ -522,42 +641,9 @@ fn calc_chi_c2_c3_with_init_diagnostics<T: Scalar>(
     tol: f64,
 ) -> (T, T, T, ChiConvergence) {
     if consts.alpha.re() * consts.r_mag.re() < -1.0e-3 {
-        let (chi_value, mut convergence) = solve_hyperbolic_chi_f64(
-            consts.r_mag.re(),
-            consts.rv.re(),
-            consts.sqrt_mu.re(),
-            consts.alpha.re(),
-            dt.re(),
-            chi_init.re(),
-            max_iter,
-            tol,
+        return calc_hyperbolic_chi_c2_c3_with_init_diagnostics(
+            consts, dt, chi_init, max_iter, tol,
         );
-        let mut chi = T::from_f64(chi_value);
-        if convergence.status == ChiConvergenceStatus::Converged {
-            // Bisection choices are intentionally made in f64.  Newton
-            // polishing in T installs the implicit-function derivatives of
-            // the converged root for Dual covariance propagation.
-            for _ in 0..3 {
-                let (f, fp, _, _) = universal_kepler_c2_c3(consts, dt, chi);
-                if !(fp.re().is_finite() && fp.re() > 0.0) {
-                    convergence.status = ChiConvergenceStatus::ZeroDerivative;
-                    break;
-                }
-                let step = f / fp;
-                if !(step.re().is_finite() && step.re().abs() <= 0.5 * (1.0 + chi_value.abs())) {
-                    convergence.status = ChiConvergenceStatus::MaxIterations;
-                    break;
-                }
-                chi -= step;
-                if step.re().abs()
-                    <= tol * (1.0 + chi.re().abs()) + 8.0 * f64::EPSILON * (1.0 + chi.re().abs())
-                {
-                    break;
-                }
-            }
-        }
-        let (_, _, c2, c3) = universal_kepler_c2_c3(consts, dt, chi);
-        return (chi, c2, c3, convergence);
     }
 
     let r_mag = consts.r_mag;
@@ -696,6 +782,7 @@ pub fn propagate_2body_from_consts<T: Scalar>(
     (state, chi)
 }
 
+#[inline(always)]
 pub fn propagate_2body_from_consts_with_diagnostics<T: Scalar>(
     consts: &OrbitConstants<T>,
     dt: T,
@@ -750,6 +837,7 @@ pub fn propagate_2body_row<T: Scalar>(
     propagated
 }
 
+#[inline(always)]
 pub fn propagate_2body_row_with_diagnostics<T: Scalar>(
     orbit: [T; 6],
     dt: T,
@@ -1246,6 +1334,61 @@ mod tests {
                 state.iter().all(|value| value.is_finite()),
                 "row {row}: {state:?}"
             );
+        }
+    }
+
+    #[test]
+    fn strongly_hyperbolic_perihelion_arc_makes_bounded_progress() {
+        // Ordinary q=0.02 au, e=1.0011 comet at perihelion. After the
+        // near-zero row, derivative continuation toward +1900 d proposes a
+        // dimensionless anomaly hundreds of units beyond the root. Plain
+        // in-bracket Newton crawled and exhausted caller budgets below 400.
+        let q = 0.02_f64;
+        let e = 1.0011_f64;
+        let speed = (MU_SUN * (1.0 + e) / q).sqrt();
+        let orbit = [q, 0.0, 0.0, 0.0, speed, 0.0];
+        let dts = [-1000.0, 0.0, f64::EPSILON, 1900.0];
+
+        for max_iter in [50, 100, 1000] {
+            let (states, convergence) =
+                propagate_2body_along_arc_with_diagnostics(orbit, &dts, MU_SUN, max_iter, 1.0e-14);
+            for (row, (state, diagnostics)) in states.iter().zip(convergence.iter()).enumerate() {
+                assert_eq!(
+                    diagnostics.status,
+                    ChiConvergenceStatus::Converged,
+                    "budget {max_iter}, row {row}: {diagnostics:?}"
+                );
+                assert!(
+                    diagnostics.iterations <= 24,
+                    "budget {max_iter}, row {row}: {diagnostics:?}"
+                );
+                assert!(
+                    state.iter().all(|value| value.is_finite()),
+                    "budget {max_iter}, row {row}: {state:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strongly_hyperbolic_subnormal_dt_is_identity() {
+        let orbit = [-2.4, -21.0, 98.6, -0.21, 0.078, -0.371];
+        for dt in [f64::from_bits(1), -f64::from_bits(1)] {
+            let (chi, _) = calc_chi::<f64>(
+                [orbit[0], orbit[1], orbit[2]],
+                [orbit[3], orbit[4], orbit[5]],
+                dt,
+                MU_SUN,
+                50,
+                1.0e-14,
+            );
+            assert_eq!(chi, 0.0);
+
+            let (state, convergence) =
+                propagate_2body_row_with_diagnostics(orbit, dt, MU_SUN, 50, 1.0e-14);
+            assert_eq!(convergence.status, ChiConvergenceStatus::Converged);
+            assert_eq!(convergence.iterations, 0);
+            assert_eq!(state, orbit);
         }
     }
 

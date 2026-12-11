@@ -6,6 +6,21 @@ This file contains notable changes in adam-core
 
 ### Fixed
 
+- Strongly hyperbolic universal-variable propagation uses a finite bracket and
+  progress-safeguarded Newton/bisection solve, including arc and light-time
+  continuation. It avoids Stumpff overflow, preserves `Dual` derivatives, and
+  treats a scaled time target that underflows to zero as the identity. On this
+  path, diagnostic `iterations` exclude bracketing and derivative-polish work;
+  `tol` is a relative step bound, and convergence may instead occur at the f64
+  formulation-noise floor or representable bracket width. Rare near-rectilinear
+  and impact geometries can therefore be formulation-noise-limited even with a
+  `Converged` status.
+- High-level two-body propagation now fails fast with the typed
+  `non_finite_output_state` reason whenever any reconstructed state is
+  non-finite, including legacy conics whose solver also reports
+  `MaxIterations` or `ZeroDerivative`. Low-level diagnostic APIs continue to
+  return their per-row state and status; finite `MaxIterations` policy is
+  unchanged.
 - Hyperbolic Keplerian and cometary conversions preserve signed mean anomaly,
   preventing pre-perihelion states such as C/2022 E3 from receiving an
   elliptic 2π wrap and converting to implausibly distant Cartesian states.
