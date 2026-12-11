@@ -457,6 +457,13 @@ fn two_body_failure_code(
     input_has_nan_covariance: bool,
     convergence: ChiConvergence,
 ) -> Option<PropagationFailureCode> {
+    // Preserve the failure closest to the source. A non-finite Newton result
+    // is an invalid propagation output even when the iteration budget was
+    // also exhausted; reporting only MaxIterations lets NaNs escape into
+    // downstream ephemeris code under a misleading light-time error.
+    if !state_is_finite(state) {
+        return Some(PropagationFailureCode::NonFiniteOutputState);
+    }
     match convergence.status {
         ChiConvergenceStatus::Converged => {}
         ChiConvergenceStatus::ZeroDerivative => {
@@ -466,13 +473,31 @@ fn two_body_failure_code(
             return Some(PropagationFailureCode::SolverMaxIterations);
         }
     }
-    if !state_is_finite(state) {
-        return Some(PropagationFailureCode::NonFiniteOutputState);
-    }
     if let Some(covariance) = covariance {
         if !input_has_nan_covariance && covariance.iter().any(|value| !value.is_finite()) {
             return Some(PropagationFailureCode::NonFiniteCovariance);
         }
     }
     None
+}
+
+#[cfg(test)]
+mod failure_code_tests {
+    use super::*;
+
+    #[test]
+    fn nonfinite_output_precedes_exhausted_solver_status() {
+        let mut state = [0.0; 6];
+        state[2] = f64::NAN;
+        let failure = two_body_failure_code(
+            &state,
+            None,
+            false,
+            ChiConvergence {
+                iterations: 1001,
+                status: ChiConvergenceStatus::MaxIterations,
+            },
+        );
+        assert_eq!(failure, Some(PropagationFailureCode::NonFiniteOutputState));
+    }
 }
