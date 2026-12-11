@@ -116,7 +116,10 @@ pub fn add_light_time_row<T: Scalar>(
         dlt_val = (lt_new.re() - lt.re()).abs();
         let neg_lt = T::from_f64(0.0) - lt_new;
         let chi_init = if have_prev_chi {
-            prev_chi + orbit_consts.sqrt_mu * orbit_consts.alpha.abs() * (neg_lt - prev_dt)
+            let prev_radius =
+                (orbit_i[0] * orbit_i[0] + orbit_i[1] * orbit_i[1] + orbit_i[2] * orbit_i[2])
+                    .sqrt();
+            orbit_consts.chi_warm_start(prev_chi, neg_lt - prev_dt, prev_radius)
         } else {
             orbit_consts.default_chi_init(neg_lt)
         };
@@ -305,7 +308,10 @@ fn generate_ephemeris_2body_row_from_consts<T: Scalar>(
         // `dt = t1 - t0 = -lt` as its time argument.
         let neg_lt = T::from_f64(0.0) - lt_new;
         let chi_init = if have_prev_chi {
-            prev_chi + orbit_consts.sqrt_mu * orbit_consts.alpha.abs() * (neg_lt - prev_dt)
+            let prev_radius =
+                (orbit_i[0] * orbit_i[0] + orbit_i[1] * orbit_i[1] + orbit_i[2] * orbit_i[2])
+                    .sqrt();
+            orbit_consts.chi_warm_start(prev_chi, neg_lt - prev_dt, prev_radius)
         } else {
             orbit_consts.default_chi_init(neg_lt)
         };
@@ -512,7 +518,10 @@ fn generate_ephemeris_2body_row_topo_eq_no_stellar_f64(
         dlt_val = (lt_new - lt).abs();
         let neg_lt = -lt_new;
         let chi_init = if have_prev_chi {
-            prev_chi + orbit_consts.sqrt_mu * orbit_consts.alpha.abs() * (neg_lt - prev_dt)
+            let prev_radius =
+                (orbit_i[0] * orbit_i[0] + orbit_i[1] * orbit_i[1] + orbit_i[2] * orbit_i[2])
+                    .sqrt();
+            orbit_consts.chi_warm_start(prev_chi, neg_lt - prev_dt, prev_radius)
         } else {
             orbit_consts.default_chi_init(neg_lt)
         };

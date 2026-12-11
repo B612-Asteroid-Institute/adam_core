@@ -69,6 +69,24 @@ _PROP2B_ORACLE_CASES = (
         ),
     },
     {
+        # Independent CSPICE `prop2b` oracle (N0067). The historical
+        # universal-anomaly seed overflows before Newton for this synthetic
+        # high-energy hyperbolic state.
+        "id": "sun_hyperbolic_high_energy_short_arc",
+        "origin_code": "SUN",
+        "t0_mjd_tdb": 61287.5,
+        "dt_days": -3.5,
+        "state": (-2.4, -21.0, 98.6, -0.21, 0.078, -0.371),
+        "expected": (
+            -1.6649999962370554,
+            -21.272999963200053,
+            99.89849982720585,
+            -0.21000000201587726,
+            0.07799997906170667,
+            -0.37099990168150887,
+        ),
+    },
+    {
         "id": "ssb_elliptical_multi_rev",
         "origin_code": "SOLAR_SYSTEM_BARYCENTER",
         "t0_mjd_tdb": 59091.0,

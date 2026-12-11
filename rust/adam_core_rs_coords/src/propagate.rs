@@ -173,9 +173,28 @@ impl<T: Scalar> OrbitConstants<T> {
         }
     }
 
-    /// JAX-mirror initial chi guess: `sqrt(μ) · |α| · dt`.
+    /// Historical initial chi guess: `sqrt(μ) · |α| · dt`.
+    ///
+    /// Strongly hyperbolic solves are safeguarded downstream, so this value
+    /// is only a performance hint and can no longer send the solver into an
+    /// overflowing Stumpff evaluation.
     pub fn default_chi_init(&self, dt: T) -> T {
         self.sqrt_mu * self.alpha.abs() * dt
+    }
+
+    /// Continue a converged universal anomaly to a nearby epoch.
+    ///
+    /// For strongly hyperbolic rows, implicit differentiation of the
+    /// universal Kepler equation gives `dχ/dt = sqrt(μ) / r(t)`. This exact
+    /// first-order step avoids the same overflow as the historical seed.
+    /// Other conics retain their historical warm start bit-for-bit; their
+    /// solver is unchanged and broad parity fixtures depend on that path.
+    pub fn chi_warm_start(&self, prev_chi: T, dt_delta: T, prev_radius: T) -> T {
+        if self.alpha.re() * self.r_mag.re() < -1.0e-3 {
+            prev_chi + self.sqrt_mu * dt_delta / prev_radius
+        } else {
+            prev_chi + self.sqrt_mu * self.alpha.abs() * dt_delta
+        }
     }
 }
 
@@ -205,6 +224,241 @@ fn calc_stumpff_c2_c3<T: Scalar>(psi: T) -> (T, T) {
     }
 }
 
+#[inline]
+fn universal_kepler_c2_c3<T: Scalar>(consts: &OrbitConstants<T>, dt: T, chi: T) -> (T, T, T, T) {
+    let chi2 = chi * chi;
+    let chi3 = chi2 * chi;
+    let psi = consts.alpha * chi2;
+    let (c2, c3) = calc_stumpff_c2_c3::<T>(psi);
+    let one = T::from_f64(1.0);
+    let f = consts.r_mag * consts.rv / consts.sqrt_mu * chi2 * c2
+        + (one - consts.alpha * consts.r_mag) * chi3 * c3
+        + consts.r_mag * chi
+        - consts.sqrt_mu * dt;
+    let fp = consts.r_mag * consts.rv / consts.sqrt_mu * chi * (one - consts.alpha * chi2 * c3)
+        + (one - consts.alpha * consts.r_mag) * chi2 * c2
+        + consts.r_mag;
+    (f, fp, c2, c3)
+}
+
+#[inline]
+fn universal_kepler_f64(
+    r_mag: f64,
+    rv: f64,
+    sqrt_mu: f64,
+    alpha: f64,
+    dt: f64,
+    chi: f64,
+) -> (f64, f64, f64) {
+    let chi2 = chi * chi;
+    let chi3 = chi2 * chi;
+    let psi = alpha * chi2;
+    let (c2, c3) = calc_stumpff_c2_c3::<f64>(psi);
+    let t1 = r_mag * rv / sqrt_mu * chi2 * c2;
+    let t2 = (1.0 - alpha * r_mag) * chi3 * c3;
+    let t3 = r_mag * chi;
+    let target = sqrt_mu * dt;
+    let f = t1 + t2 + t3 - target;
+    let fp = r_mag * rv / sqrt_mu * chi * (1.0 - alpha * chi2 * c3)
+        + (1.0 - alpha * r_mag) * chi2 * c2
+        + r_mag;
+    let scale = t1.abs() + t2.abs() + t3.abs() + target.abs();
+    (f, fp, scale)
+}
+
+/// Locate the unique strongly-hyperbolic universal-anomaly root in f64.
+///
+/// The universal Kepler function is monotone (`F'(chi) = r > 0`) and its
+/// root has the sign of `dt`.  A doubling search therefore provides a strict
+/// bracket, after which Newton steps are accepted only while they remain in
+/// that bracket; otherwise the next step is bisection.  Locating the root in
+/// f64 is intentional: bisection branch history has no meaningful derivative.
+/// Generic callers install the implicit derivative with a Newton polish after
+/// this function returns.
+#[allow(clippy::too_many_arguments)]
+fn solve_hyperbolic_chi_f64(
+    r_mag: f64,
+    rv: f64,
+    sqrt_mu: f64,
+    alpha: f64,
+    dt: f64,
+    chi_hint: f64,
+    max_iter: usize,
+    tol: f64,
+) -> (f64, ChiConvergence) {
+    if dt == 0.0 {
+        return (
+            0.0,
+            ChiConvergence {
+                iterations: 0,
+                status: ChiConvergenceStatus::Converged,
+            },
+        );
+    }
+    if !(r_mag.is_finite()
+        && r_mag > 0.0
+        && rv.is_finite()
+        && sqrt_mu.is_finite()
+        && sqrt_mu > 0.0
+        && alpha.is_finite()
+        && alpha < 0.0
+        && dt.is_finite())
+    {
+        return (
+            f64::NAN,
+            ChiConvergence {
+                iterations: 0,
+                status: ChiConvergenceStatus::MaxIterations,
+            },
+        );
+    }
+
+    let dt_sign = dt.signum();
+    let target = sqrt_mu * dt;
+    let beta = (-alpha).sqrt();
+    // Start from the smallest positive, dimensionally valid estimate.  The
+    // ballistic estimate is the exact Newton step from chi=0; a safe caller
+    // hint and Vallado's long-arc logarithmic estimate can only reduce the
+    // amount of bracket expansion.  None of these guesses owns convergence.
+    let mut seed_mag = (target / r_mag).abs();
+    let hint_arg = beta * chi_hint.abs();
+    if chi_hint.is_finite()
+        && chi_hint * dt_sign > 0.0
+        && hint_arg <= 50.0
+        && chi_hint.abs() < seed_mag
+    {
+        seed_mag = chi_hint.abs();
+    }
+    let semimajor_scale = (-1.0 / alpha).sqrt();
+    let numerator = -2.0 * sqrt_mu * sqrt_mu * alpha * dt;
+    let denominator = r_mag * rv + dt_sign * sqrt_mu * semimajor_scale * (1.0 - r_mag * alpha);
+    let argument = numerator / denominator;
+    if argument.is_finite() && argument > 1.0 {
+        let vallado_mag = semimajor_scale * argument.ln();
+        if vallado_mag.is_finite() && vallado_mag > 0.0 && vallado_mag < seed_mag {
+            seed_mag = vallado_mag;
+        }
+    }
+    if !(seed_mag.is_finite() && seed_mag > 0.0) {
+        seed_mag = chi_hint.abs();
+    }
+    if !(seed_mag.is_finite() && seed_mag > 0.0) {
+        return (
+            f64::NAN,
+            ChiConvergence {
+                iterations: 0,
+                status: ChiConvergenceStatus::MaxIterations,
+            },
+        );
+    }
+
+    // cosh overflows near 710.  A root for representable dt lies far inside
+    // this 600-wide dimensionless hyperbolic-anomaly bound; reaching it is a
+    // loud solver failure rather than permission to evaluate an infinity.
+    let cap = 600.0 / beta;
+    let mut outer_mag = seed_mag.min(cap);
+    let mut outer = dt_sign * outer_mag;
+    let mut bracketed = false;
+    for _ in 0..256 {
+        let (f_outer, _, _) = universal_kepler_f64(r_mag, rv, sqrt_mu, alpha, dt, outer);
+        if !f_outer.is_finite() {
+            break;
+        }
+        if f_outer * dt_sign >= 0.0 {
+            bracketed = true;
+            break;
+        }
+        if outer_mag >= cap {
+            break;
+        }
+        outer_mag = (2.0 * outer_mag).min(cap);
+        outer = dt_sign * outer_mag;
+    }
+    if !bracketed {
+        return (
+            outer,
+            ChiConvergence {
+                iterations: 0,
+                status: ChiConvergenceStatus::MaxIterations,
+            },
+        );
+    }
+
+    let (mut lo, mut hi) = if dt_sign > 0.0 {
+        (0.0, outer)
+    } else {
+        (outer, 0.0)
+    };
+    let mut chi = if chi_hint.is_finite() && chi_hint > lo && chi_hint < hi {
+        chi_hint
+    } else {
+        outer
+    };
+    for iteration in 0..=max_iter {
+        let (f, fp, scale) = universal_kepler_f64(r_mag, rv, sqrt_mu, alpha, dt, chi);
+        let iterations = iteration.saturating_add(1);
+        if !f.is_finite() {
+            return (
+                chi,
+                ChiConvergence {
+                    iterations,
+                    status: ChiConvergenceStatus::MaxIterations,
+                },
+            );
+        }
+        let step_scale = tol * (1.0 + chi.abs());
+        // Summed universal-Kepler terms can cancel by many orders of
+        // magnitude.  Below this evaluation-noise floor, another Newton or
+        // bisection step only bounces between adjacent floats.
+        let residual_floor = 64.0 * f64::EPSILON * scale;
+        if f.abs() <= residual_floor || (fp.is_finite() && fp > 0.0 && (f / fp).abs() <= step_scale)
+        {
+            return (
+                chi,
+                ChiConvergence {
+                    iterations,
+                    status: ChiConvergenceStatus::Converged,
+                },
+            );
+        }
+
+        if f > 0.0 {
+            hi = chi;
+        } else {
+            lo = chi;
+        }
+        // A sign-changing bracket this narrow has isolated the root to the
+        // representable precision of chi even when cancellation prevents F
+        // itself from reaching the residual floor.
+        if hi - lo <= 4.0 * f64::EPSILON * (1.0 + chi.abs()) {
+            return (
+                chi,
+                ChiConvergence {
+                    iterations,
+                    status: ChiConvergenceStatus::Converged,
+                },
+            );
+        }
+        let mut next = if fp.is_finite() && fp > 0.0 {
+            chi - f / fp
+        } else {
+            0.5 * (lo + hi)
+        };
+        if !next.is_finite() || next <= lo || next >= hi {
+            next = 0.5 * (lo + hi);
+        }
+        chi = next;
+    }
+
+    (
+        chi,
+        ChiConvergence {
+            iterations: max_iter.saturating_add(1),
+            status: ChiConvergenceStatus::MaxIterations,
+        },
+    )
+}
+
 /// Newton-Raphson chi solver with a caller-supplied initial guess. The
 /// orbit-only constants are passed in via `consts` so they are NOT
 /// recomputed per call — the win for OD inner loops where one orbit is
@@ -216,6 +470,13 @@ pub fn calc_chi_with_init<T: Scalar>(
     max_iter: usize,
     tol: f64,
 ) -> (T, StumpffCoeffs<T>) {
+    if consts.alpha.re() * consts.r_mag.re() < -1.0e-3 {
+        let (chi, _c2, _c3, _convergence) =
+            calc_chi_c2_c3_with_init_diagnostics(consts, dt, chi_init, max_iter, tol);
+        let stumpff = calc_stumpff(consts.alpha * chi * chi);
+        return (chi, stumpff);
+    }
+
     let r_mag = consts.r_mag;
     let rv = consts.rv;
     let sqrt_mu = consts.sqrt_mu;
@@ -260,6 +521,45 @@ fn calc_chi_c2_c3_with_init_diagnostics<T: Scalar>(
     max_iter: usize,
     tol: f64,
 ) -> (T, T, T, ChiConvergence) {
+    if consts.alpha.re() * consts.r_mag.re() < -1.0e-3 {
+        let (chi_value, mut convergence) = solve_hyperbolic_chi_f64(
+            consts.r_mag.re(),
+            consts.rv.re(),
+            consts.sqrt_mu.re(),
+            consts.alpha.re(),
+            dt.re(),
+            chi_init.re(),
+            max_iter,
+            tol,
+        );
+        let mut chi = T::from_f64(chi_value);
+        if convergence.status == ChiConvergenceStatus::Converged {
+            // Bisection choices are intentionally made in f64.  Newton
+            // polishing in T installs the implicit-function derivatives of
+            // the converged root for Dual covariance propagation.
+            for _ in 0..3 {
+                let (f, fp, _, _) = universal_kepler_c2_c3(consts, dt, chi);
+                if !(fp.re().is_finite() && fp.re() > 0.0) {
+                    convergence.status = ChiConvergenceStatus::ZeroDerivative;
+                    break;
+                }
+                let step = f / fp;
+                if !(step.re().is_finite() && step.re().abs() <= 0.5 * (1.0 + chi_value.abs())) {
+                    convergence.status = ChiConvergenceStatus::MaxIterations;
+                    break;
+                }
+                chi -= step;
+                if step.re().abs()
+                    <= tol * (1.0 + chi.re().abs()) + 8.0 * f64::EPSILON * (1.0 + chi.re().abs())
+                {
+                    break;
+                }
+            }
+        }
+        let (_, _, c2, c3) = universal_kepler_c2_c3(consts, dt, chi);
+        return (chi, c2, c3, convergence);
+    }
+
     let r_mag = consts.r_mag;
     let rv = consts.rv;
     let sqrt_mu = consts.sqrt_mu;
@@ -517,15 +817,13 @@ pub fn propagate_2body_along_arc_with_diagnostics(
     ];
     let mut prev_dt = 0.0_f64;
     let mut prev_chi = 0.0_f64;
+    let mut prev_radius = consts.r_mag;
     let mut have_prev = false;
 
     for &i in &idx {
         let dt = dts[i];
         let chi_init = if have_prev {
-            // chi(dt) ≈ chi(prev_dt) + sqrt_mu·|alpha|·(dt − prev_dt)
-            // — a first-order Taylor expansion of f(chi)=0 in dt that
-            // lands within a couple of Newton steps of the true root.
-            prev_chi + consts.sqrt_mu * consts.alpha.abs() * (dt - prev_dt)
+            consts.chi_warm_start(prev_chi, dt - prev_dt, prev_radius)
         } else {
             consts.default_chi_init(dt)
         };
@@ -536,6 +834,7 @@ pub fn propagate_2body_along_arc_with_diagnostics(
         convergence[i] = row_convergence;
         prev_dt = dt;
         prev_chi = chi;
+        prev_radius = (state[0] * state[0] + state[1] * state[1] + state[2] * state[2]).sqrt();
         have_prev = true;
     }
     (out, convergence)
@@ -900,6 +1199,97 @@ mod tests {
                     (h[k] - h0[k]).abs()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn strongly_hyperbolic_safeguard_matches_cspice() {
+        // Independent CSPICE `prop2b` oracle (N0067). The historical
+        // sqrt(mu)*|alpha|*dt seed evaluates psi ~= -9.3e5 and overflows
+        // cosh before its first Newton step.
+        let orbit = [-2.4, -21.0, 98.6, -0.21, 0.078, -0.371];
+        let expected = [
+            -1.6649999962370554,
+            -21.272999963200053,
+            99.89849982720585,
+            -0.21000000201587726,
+            0.07799997906170667,
+            -0.37099990168150887,
+        ];
+        let (out, convergence) =
+            propagate_2body_row_with_diagnostics::<f64>(orbit, -3.5, MU_SUN, 1000, 1e-15);
+        assert_eq!(convergence.status, ChiConvergenceStatus::Converged);
+        assert!(out.iter().all(|value| value.is_finite()));
+        for i in 0..6 {
+            assert!(
+                (out[i] - expected[i]).abs() < 2.0e-12,
+                "row {i}: {} vs {}",
+                out[i],
+                expected[i]
+            );
+        }
+    }
+
+    #[test]
+    fn strongly_hyperbolic_sparse_arc_is_finite_in_both_directions() {
+        let orbit = [-2.4, -21.0, 98.6, -0.21, 0.078, -0.371];
+        // Sparse observing nights include the 3- and 7-day gaps that made
+        // the historical arc warm start overflow.
+        let dts = [-3.5, -3.4, -0.4, -0.3, 3.5];
+        let (states, convergence) =
+            propagate_2body_along_arc_with_diagnostics(orbit, &dts, MU_SUN, 1000, 1e-15);
+        assert_eq!(states.len(), dts.len());
+        for (row, (state, status)) in states.iter().zip(convergence.iter()).enumerate() {
+            assert_eq!(status.status, ChiConvergenceStatus::Converged, "row {row}");
+            assert!(status.iterations <= 8, "row {row}: {status:?}");
+            assert!(
+                state.iter().all(|value| value.is_finite()),
+                "row {row}: {state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strongly_hyperbolic_jacobian_matches_finite_difference() {
+        let orbit = [-2.4, -21.0, 98.6, -0.21, 0.078, -0.371];
+        let dt = -3.5;
+        let (value, jac, convergence) =
+            propagate_with_jacobian_row_with_diagnostics(orbit, dt, MU_SUN, 1000, 1e-15);
+        assert_eq!(convergence.status, ChiConvergenceStatus::Converged);
+        assert!(value.iter().all(|value| value.is_finite()));
+        assert!(jac.iter().flatten().all(|value| value.is_finite()));
+
+        for column in 0..6 {
+            let h = 1.0e-7 * orbit[column].abs().max(1.0);
+            let mut plus = orbit;
+            let mut minus = orbit;
+            plus[column] += h;
+            minus[column] -= h;
+            let p = propagate_2body_row::<f64>(plus, dt, MU_SUN, 1000, 1e-15);
+            let m = propagate_2body_row::<f64>(minus, dt, MU_SUN, 1000, 1e-15);
+            for row in 0..6 {
+                let finite_difference = (p[row] - m[row]) / (2.0 * h);
+                let error = (jac[row][column] - finite_difference).abs();
+                assert!(
+                    error <= 2.0e-6 * (1.0 + finite_difference.abs()),
+                    "jac[{row}][{column}]={} finite_difference={finite_difference} error={error}",
+                    jac[row][column]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn near_parabolic_hyperbolic_band_remains_finite() {
+        // alpha*r0 = -5e-4 stays on the legacy near-parabolic path. This
+        // guards the regime boundary in both propagation directions.
+        let speed = (MU_SUN * 2.0005).sqrt();
+        let orbit = [1.0, 0.0, 0.0, 0.0, speed, 0.0];
+        for dt in [-10_000.0, 10_000.0] {
+            let (state, convergence) =
+                propagate_2body_row_with_diagnostics::<f64>(orbit, dt, MU_SUN, 1000, 1e-14);
+            assert_eq!(convergence.status, ChiConvergenceStatus::Converged);
+            assert!(state.iter().all(|value| value.is_finite()));
         }
     }
 
