@@ -69,6 +69,24 @@ _PROP2B_ORACLE_CASES = (
         ),
     },
     {
+        # Independent CSPICE `prop2b` oracle (N0067). The historical
+        # universal-anomaly seed overflows before Newton for this synthetic
+        # high-energy hyperbolic state.
+        "id": "sun_hyperbolic_high_energy_short_arc",
+        "origin_code": "SUN",
+        "t0_mjd_tdb": 61287.5,
+        "dt_days": -3.5,
+        "state": (-2.4, -21.0, 98.6, -0.21, 0.078, -0.371),
+        "expected": (
+            -1.6649999962370554,
+            -21.272999963200053,
+            99.89849982720585,
+            -0.21000000201587726,
+            0.07799997906170667,
+            -0.37099990168150887,
+        ),
+    },
+    {
         "id": "ssb_elliptical_multi_rev",
         "origin_code": "SOLAR_SYSTEM_BARYCENTER",
         "t0_mjd_tdb": 59091.0,
@@ -246,6 +264,161 @@ def test_propagate_2body_matches_fixed_cspice_prop2b_oracle(case) -> None:
     # Preserve the pre-migration CSPICE oracle tolerances.
     np.testing.assert_array_less(r_diff_cm, 10.0)
     np.testing.assert_array_less(v_diff_mm_s, 1.0)
+
+
+@pytest.mark.parametrize("max_iter", [20, 30, 40, 50, 100, 1000])
+def test_propagate_2body_warm_hint_window_matches_cspice_at_public_budgets(
+    max_iter: int,
+) -> None:
+    """Keep small-perihelion warm arcs accurate at every public budget."""
+    # Deterministic review fixture. After the near-zero first epoch, derivative
+    # continuation proposes beta*|chi| ~= 34.4 for the long-gap row. The fixed
+    # vectors are independent CSPICE N0067 `prop2b` results.
+    state = np.array(
+        [
+            -0.0001951644047708959,
+            0.004460831684162049,
+            -0.0038062005486500633,
+            -0.282164379507382,
+            0.08991394103741264,
+            0.11641734316110189,
+        ],
+        dtype=np.float64,
+    )
+    dts = np.array([0.004678765215941115, 10.479219785027261])
+    expected = np.array(
+        [
+            [
+                -1.5053267643414686e-3,
+                4.8086538510322165e-3,
+                -3.2040815212202706e-3,
+                -2.764664396106384e-1,
+                5.86527843263347e-2,
+                1.4008501819988017e-1,
+            ],
+            [
+                -1.057953009160989e-1,
+                -3.7061845188682197e-1,
+                4.009242993214096e-1,
+                -4.303667150219837e-3,
+                -2.6807979518533476e-2,
+                2.667547093160639e-2,
+            ],
+        ],
+        dtype=np.float64,
+    )
+    t0 = 60000.0
+    orbits = Orbits.from_kwargs(
+        orbit_id=["warm-hint-window"],
+        object_id=["warm-hint-window"],
+        coordinates=CartesianCoordinates.from_kwargs(
+            x=[state[0]],
+            y=[state[1]],
+            z=[state[2]],
+            vx=[state[3]],
+            vy=[state[4]],
+            vz=[state[5]],
+            time=Timestamp.from_mjd([t0], scale="tdb"),
+            origin=Origin.from_kwargs(code=["SUN"]),
+            frame="ecliptic",
+        ),
+    )
+
+    propagated = propagate_2body(
+        orbits,
+        Timestamp.from_mjd(t0 + dts, scale="tdb"),
+        max_iter=max_iter,
+        max_processes=1,
+    )
+    actual = np.asarray(propagated.coordinates.values, dtype=np.float64)
+    assert np.isfinite(actual).all()
+    # Timestamp stores split days/nanos, so adding these offsets to a large MJD
+    # changes the effective dt by a few picoseconds. Compare the same vector-
+    # relative position/velocity metric used by the CSPICE validation harness.
+    for actual_row, expected_row in zip(actual, expected):
+        errors = [
+            np.linalg.norm(actual_row[:3] - expected_row[:3])
+            / np.linalg.norm(expected_row[:3]),
+            np.linalg.norm(actual_row[3:] - expected_row[3:])
+            / np.linalg.norm(expected_row[3:]),
+        ]
+        np.testing.assert_array_less(errors, 1e-10)
+
+
+@pytest.mark.parametrize("max_iter", [20, 30, 40, 50, 100, 1000])
+def test_propagate_2body_two_step_progress_preserves_budget_twenty_success(
+    max_iter: int,
+) -> None:
+    """Preserve shipping's budget-20 success while safeguarding warm hints."""
+    # Deterministic review fixture for a shipping-0.6.1 success regressed by
+    # the four-step progress window. The fixed vectors are independent CSPICE
+    # N0067 `prop2b` results.
+    state = np.array(
+        [
+            0.028018593914667947,
+            0.006628759678104042,
+            0.0032761775728826948,
+            -0.011844127587016882,
+            0.13805672161692084,
+            0.03515702593491441,
+        ],
+        dtype=np.float64,
+    )
+    dts = np.array([0.4317458425491185, 647.8902312904486])
+    expected = np.array(
+        [
+            [
+                0.006101304740927499,
+                0.052779532432411264,
+                0.014031141970291655,
+                -0.0656835004990865,
+                0.07865901984223939,
+                0.016756969504331715,
+            ],
+            [
+                -8.294126658698778,
+                1.8367125146390937,
+                0.015717279876231394,
+                -0.008944628326106463,
+                0.001504925618264819,
+                -0.00010649327019525824,
+            ],
+        ],
+        dtype=np.float64,
+    )
+    t0 = 60000.0
+    orbits = Orbits.from_kwargs(
+        orbit_id=["two-step-progress"],
+        object_id=["two-step-progress"],
+        coordinates=CartesianCoordinates.from_kwargs(
+            x=[state[0]],
+            y=[state[1]],
+            z=[state[2]],
+            vx=[state[3]],
+            vy=[state[4]],
+            vz=[state[5]],
+            time=Timestamp.from_mjd([t0], scale="tdb"),
+            origin=Origin.from_kwargs(code=["SUN"]),
+            frame="ecliptic",
+        ),
+    )
+
+    propagated = propagate_2body(
+        orbits,
+        Timestamp.from_mjd(t0 + dts, scale="tdb"),
+        max_iter=max_iter,
+        max_processes=1,
+    )
+    actual = np.asarray(propagated.coordinates.values, dtype=np.float64)
+    assert np.isfinite(actual).all()
+    for actual_row, expected_row in zip(actual, expected):
+        errors = [
+            np.linalg.norm(actual_row[:3] - expected_row[:3])
+            / np.linalg.norm(expected_row[:3]),
+            np.linalg.norm(actual_row[3:] - expected_row[3:])
+            / np.linalg.norm(expected_row[3:]),
+        ]
+        np.testing.assert_array_less(errors, 1e-10)
 
 
 def test__propagate_2body_single_roundtrip_elliptical(orbital_elements):
