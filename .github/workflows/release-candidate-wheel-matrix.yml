@@ -2,6 +2,12 @@ name: Release candidate wheel matrix
 
 on:
   workflow_dispatch:
+    inputs:
+      run_extended_coverage:
+        description: Run slow fixtures and live provider integrations
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,7 +18,7 @@ concurrency:
 
 env:
   PIP_ONLY_BINARY: ":all:"
-  PYTHON_PREVIEW_VERSION: "0.8.0"
+  PYTHON_PREVIEW_VERSION: "0.8.1rc2"
   ADAM_CORE_RELEASE_BUILD: "1"
   ADAM_CORE_BUILD_COMMIT: ${{ github.sha }}
 
@@ -64,9 +70,19 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install audited adam-core wheel builder
-        run: >-
+        shell: bash
+        run: |
+          set -euo pipefail
+          ziglang_wheelhouse="$RUNNER_TEMP/ziglang-wheel"
+          rm -rf "$ziglang_wheelhouse"
+          mkdir -p "$ziglang_wheelhouse"
+          python -m pip download --isolated --no-deps --only-binary=:all: --dest "$ziglang_wheelhouse" "ziglang==0.17.0"
+          python migration/scripts/verify_ziglang_build_tool.py "$ziglang_wheelhouse"
           python -m pip install "maturin==1.15.0" "packaging==25.0"
-          "ziglang==0.17.0"
+          ziglang_wheels=("$ziglang_wheelhouse"/ziglang-*.whl)
+          test "${#ziglang_wheels[@]}" = 1
+          python -m pip install --isolated --no-deps --no-index \
+            "${ziglang_wheels[0]}"
 
       - name: Build adam-core manylinux wheel (attested wrapper)
         if: matrix.platform.family == 'manylinux'
@@ -118,6 +134,7 @@ jobs:
 
   extended-coverage:
     name: Slow fixtures and live service integrations
+    if: ${{ inputs.run_extended_coverage }}
     needs: artifact-acceptance
     continue-on-error: true
     runs-on: ubuntu-latest

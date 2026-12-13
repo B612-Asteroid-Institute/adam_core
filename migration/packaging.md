@@ -76,9 +76,20 @@ Last updated: 2026-11-10.
   CPython 3.12 row collects coverage. Lint and documentation gates also run on
   CPython 3.12.
 - The release-candidate workflow first builds and accepts the uniform 16-wheel
-  artifact matrix. Its dependent extended-coverage job runs the six
+  artifact matrix. Its dependent extended-coverage job is an explicit,
+  false-by-default dispatch option; when selected, it runs the six
   profile-marked scientific fixtures, both live Rust kernel-data integrations,
   and the live Horizons/NEOCC/Scout/SBDB integration tests on CPython 3.12.
+- The RC matrix installs the exact, hash-verified `ziglang==0.17.0` wheel
+  archives already pinned and qualified. PyPI's unyanked `0.17.0.post0` has a
+  byte-identical non-`dist-info` payload on all four matrix platforms, but it is
+  a future explicit lock migration rather than an automatic fallback.
+- As an accidental-regression guard, the repository preflight pins the complete
+  extended-coverage header and audited Zig install step, and requires exactly
+  the two reviewed sibling lines in the top-level job block. Alternate YAML job
+  forms and in-step shell-context changes reject. This is not a tamper boundary:
+  exact-head workflow review and dispatch controls remain authoritative for
+  other steps and the surrounding execution environment.
 - Dedicated benchmark jobs execute every benchmark row.
 - No expected xfail remains in the rotation-period confidence suite: every committed standard-candle fixture enforces the strict confidence contract.
 - To inspect skip reasons, run `pdm run test-rust-full -- -rs`.

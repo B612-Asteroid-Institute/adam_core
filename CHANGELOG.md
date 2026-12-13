@@ -2,10 +2,13 @@
 
 This file contains notable changes in adam-core
 
-## [Unreleased]
+## [0.8.1rc2] - 2026-12-11
 
 ### Fixed
 
+- Release-wheel acceptance and OD benchmark provenance recognize documented
+  Cargo alpha/beta/RC SemVer as equivalent to the strict normalized PEP 440
+  Python prerelease while continuing to reject malformed or mismatched versions.
 - Strongly hyperbolic universal-variable propagation uses a finite bracket and
   progress-safeguarded Newton/bisection solve, including arc and light-time
   continuation. It avoids Stumpff overflow, preserves `Dual` derivatives, and
