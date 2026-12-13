@@ -12,6 +12,11 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from .write_maturin_version import PEP440_SAFE, cargo_version_to_pep440
+else:
+    from write_maturin_version import PEP440_SAFE, cargo_version_to_pep440
+
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -53,7 +58,20 @@ def _validate_runtime_identity(
         python_package_version,
         native_version,
     }
-    if len(versions) != 1:
+    python_versions = (
+        expected_version,
+        distribution_version,
+        python_package_version,
+    )
+    try:
+        normalized_native_version = cargo_version_to_pep440(native_version)
+    except ValueError:
+        normalized_native_version = None
+    if (
+        any(PEP440_SAFE.fullmatch(version) is None for version in python_versions)
+        or len(set(python_versions)) != 1
+        or normalized_native_version != expected_version
+    ):
         raise AssertionError(
             "Core expected/distribution/Python/native versions differ: "
             f"{sorted(versions)!r}"
