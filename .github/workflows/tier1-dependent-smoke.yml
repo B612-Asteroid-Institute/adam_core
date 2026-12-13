@@ -100,7 +100,7 @@ jobs:
           import adam_core
           from adam_assist.version import __version__ as assist_version
 
-          assert version("adam-core") == adam_core.__version__ == "0.8.0"
+          assert version("adam-core") == adam_core.__version__ == "0.8.1rc2"
           assert version("adam-assist") == assist_version
           PY
       - name: Run dependent import smoke
@@ -115,7 +115,7 @@ jobs:
           import adam_core
           from adam_assist.version import __version__ as assist_version
 
-          assert version("adam-core") == adam_core.__version__ == "0.8.0"
+          assert version("adam-core") == adam_core.__version__ == "0.8.1rc2"
           assert version("adam-assist") == assist_version
           PY
       - name: Run Core integration tests with the reference propagator
