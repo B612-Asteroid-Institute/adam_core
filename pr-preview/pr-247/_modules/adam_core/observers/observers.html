@@ -648,9 +648,9 @@
 <span class="w">        </span><span class="sd">"""Create observer states for an explicit NAIF integer body ID.</span>
 
 <span class="sd">        This typed entry point bypasses body-name lookup, but shares the</span>
-<span class="sd">        Arrow-native observer resolver's SPK coverage and selected-frame safety</span>
-<span class="sd">        checks. ``code`` controls only the label retained in the returned table;</span>
-<span class="sd">        it does not participate in state resolution.</span>
+<span class="sd">        Arrow-native observer resolver's SPK coverage and frame-aware selected</span>
+<span class="sd">        route composition. ``code`` controls only the label retained in the</span>
+<span class="sd">        returned table; it does not participate in state resolution.</span>
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">naif_id</span><span class="p">,</span> <span class="nb">bool</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">naif_id</span><span class="p">,</span> <span class="nb">int</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"naif_id must be an integer"</span><span class="p">)</span>
