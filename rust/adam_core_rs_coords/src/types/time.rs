@@ -12,6 +12,11 @@ pub const SECONDS_PER_DAY: f64 = 86_400.0;
 pub const J2000_TDB_MJD: f64 = 51_544.5;
 pub const TAI_TT_NANOS: i64 = 32_184_000_000;
 
+const J2000_TDB_MJD_DAY: i64 = J2000_TDB_MJD as i64;
+const J2000_TDB_NANOS: i64 = NANOS_PER_DAY / 2;
+const NANOS_PER_SECOND: i64 = 1_000_000_000;
+const SECONDS_PER_DAY_I64: i64 = 86_400;
+
 const MJD_TO_JD_DAY_OFFSET: f64 = 2_400_000.0;
 const MJD_TO_JD_FRACTION_OFFSET: f64 = 0.5;
 const NANOS_PER_DAY_F64: f64 = NANOS_PER_DAY as f64;
@@ -355,6 +360,46 @@ impl TimeArray {
         Ok((days, nanos))
     }
 
+    /// Construct TDB epochs from SPICE ephemeris time (ET), measured in
+    /// seconds past J2000 (MJD 51544.5 TDB).
+    pub fn from_et(et: &[f64]) -> SchemaResult<Self> {
+        let epochs = et
+            .iter()
+            .enumerate()
+            .map(|(row, &value)| {
+                if !value.is_finite() {
+                    return Err(SchemaError::InvalidRecordBatch(format!(
+                        "ET seconds must be finite; row {row} is {value}"
+                    )));
+                }
+
+                let whole_seconds = value.floor();
+                // The upper comparison is exclusive because `i64::MAX as f64`
+                // rounds to 2^63, one beyond the largest representable i64.
+                if whole_seconds < i64::MIN as f64 || whole_seconds >= i64::MAX as f64 {
+                    return Err(SchemaError::InvalidRecordBatch(format!(
+                        "ET seconds are outside the supported range at row {row}: {value}"
+                    )));
+                }
+                let whole_seconds = whole_seconds as i64;
+                let fractional_nanos = ((value - whole_seconds as f64) * NANOS_PER_SECOND as f64)
+                    .round_ties_even() as i64;
+                let day_offset = whole_seconds.div_euclid(SECONDS_PER_DAY_I64);
+                let second_of_day = whole_seconds.rem_euclid(SECONDS_PER_DAY_I64);
+                let days = J2000_TDB_MJD_DAY.checked_add(day_offset).ok_or_else(|| {
+                    SchemaError::InvalidRecordBatch(format!(
+                        "ET seconds are outside the supported range at row {row}: {value}"
+                    ))
+                })?;
+                Ok(Epoch::new(
+                    days,
+                    J2000_TDB_NANOS + second_of_day * NANOS_PER_SECOND + fractional_nanos,
+                ))
+            })
+            .collect::<SchemaResult<Vec<_>>>()?;
+        Self::new(TimeScale::Tdb, epochs)
+    }
+
     /// Legacy `Timestamp.from_mjd`: `floor` day split and half-even rounding
     /// of the fractional part to nanoseconds (pyarrow `round` default).
     pub fn from_mjd(scale: TimeScale, mjd: &[f64]) -> SchemaResult<Self> {
@@ -455,6 +500,45 @@ mod tests {
     fn assert_time_array_eq(actual: &TimeArray, expected: &TimeArray) {
         assert_eq!(actual.scale, expected.scale);
         assert_eq!(actual.epochs, expected.epochs);
+    }
+
+    #[test]
+    fn from_et_uses_j2000_tdb_epoch_and_split_precision() {
+        let times = TimeArray::from_et(&[
+            0.0,
+            86_400.0,
+            -86_400.0,
+            -43_200.000_000_001,
+            43_200.000_000_001,
+            782_395_269.182_404_9,
+        ])
+        .unwrap();
+        assert_eq!(times.scale, TimeScale::Tdb);
+        assert_eq!(
+            times.epochs,
+            vec![
+                Epoch::new(51_544, 43_200_000_000_000),
+                Epoch::new(51_545, 43_200_000_000_000),
+                Epoch::new(51_543, 43_200_000_000_000),
+                Epoch::new(51_543, 86_399_999_999_999),
+                Epoch::new(51_545, 1),
+                Epoch::new(60_600, 69_182_404_876),
+            ]
+        );
+    }
+
+    #[test]
+    fn from_et_rejects_non_finite_and_out_of_range_values() {
+        for value in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            i64::MAX as f64,
+            i64::MIN as f64 - 2048.0,
+        ] {
+            let error = TimeArray::from_et(&[value]).unwrap_err();
+            assert!(error.to_string().contains("ET seconds"));
+        }
     }
 
     #[test]

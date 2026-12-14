@@ -309,7 +309,45 @@ class Timestamp(qv.Table):
 
     @classmethod
     def from_et(cls, et: pa.lib.DoubleArray, scale: str = "tdb") -> Timestamp:
-        return cls.from_mjd(pc.divide(et, 86400), scale)
+        """Create timestamps from SPICE ephemeris time (ET).
+
+        ET is interpreted as TDB seconds past J2000 (MJD 51544.5 TDB).
+        ``scale`` selects the returned representation; conversion to another
+        scale happens only after constructing the physical instant in TDB.
+
+        Raises
+        ------
+        ValueError
+            If an ET value is non-finite or outside the supported range, or
+            if ``scale`` is not a supported output representation.
+        """
+        if isinstance(et, pa.ChunkedArray):
+            et = et.combine_chunks()
+        if isinstance(et, pa.Array):
+            et_array = et.cast(pa.float64())
+        else:
+            et_array = pa.array(et, type=pa.float64())
+
+        null_mask = pc.is_null(et_array)
+        dense_et = pc.fill_null(et_array, 0.0)
+
+        from adam_core import _rust_native as _rn
+
+        days, nanos = _rn.timestamp_from_et_numpy(
+            dense_et.to_numpy(zero_copy_only=False)
+        )
+        result = cls.from_kwargs(days=days, nanos=nanos, scale="tdb")
+        if scale != "tdb":
+            result = result.rescale(scale)
+
+        if et_array.null_count:
+            mask = null_mask.to_numpy(zero_copy_only=False)
+            return cls.from_kwargs(
+                days=pa.array(result.days.to_numpy(zero_copy_only=False), mask=mask),
+                nanos=pa.array(result.nanos.to_numpy(zero_copy_only=False), mask=mask),
+                scale=result.scale,
+            )
+        return result
 
     def fractional_days(self) -> pa.lib.DoubleArray:
         # IMPORTANT: pyarrow integer / integer division truncates, so ensure float divisor.

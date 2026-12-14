@@ -175,6 +175,132 @@ class TestMJDConversions:
         assert have.nanos.to_pylist() == [0, 43200_000_000_000, 64800_000_000_000]
 
 
+class TestETConversions:
+    def test_j2000_epoch_and_day_offsets(self):
+        have = Timestamp.from_et([0.0, 86_400.0, -86_400.0])
+        assert have.scale == "tdb"
+        assert have.days.to_pylist() == [51_544, 51_545, 51_543]
+        assert have.nanos.to_pylist() == [
+            43_200_000_000_000,
+            43_200_000_000_000,
+            43_200_000_000_000,
+        ]
+
+    def test_fractional_et_preserves_split_date_precision(self):
+        # Frozen split-date values derived directly from the SPICE definition:
+        # J2000 TDB plus ET seconds, rounded to the nearest nanosecond.
+        et = np.array(
+            [
+                -43_200.000_000_001,
+                -43_199.999_999_999,
+                43_199.999_999_999,
+                43_200.000_000_001,
+                782_395_269.182_404_9,
+                782_568_069.182_404_9,
+            ]
+        )
+        have = Timestamp.from_et(et)
+        assert have.days.to_pylist() == [51_543, 51_544, 51_544, 51_545, 60_600, 60_602]
+        assert have.nanos.to_pylist() == [
+            86_399_999_999_999,
+            1,
+            86_399_999_999_999,
+            1,
+            69_182_404_876,
+            69_182_404_876,
+        ]
+
+    def test_et_round_trip(self):
+        et = np.array(
+            [
+                -100_000_000.0,
+                -86_400.25,
+                -0.5,
+                0.0,
+                0.5,
+                86_400.25,
+                782_395_269.182_404_9,
+            ]
+        )
+        round_trip = Timestamp.from_et(et).et().to_numpy(zero_copy_only=False)
+        # ET is projected back through a float MJD, whose modern-epoch ULP is
+        # sub-microsecond. The split Timestamp itself retains nanoseconds.
+        npt.assert_allclose(round_trip, et, rtol=0, atol=1e-6)
+
+    def test_requested_utc_scale_rescales_from_tdb(self):
+        have = Timestamp.from_et([782_395_269.182_404_9], scale="utc")
+        assert have.scale == "utc"
+        # Independent Astropy two-part-JD reference used by the telescope
+        # coverage qualification. The established Core TDB-model residual is
+        # about 13 microseconds at this epoch, so bound it to 50 microseconds.
+        expected_mjd_utc = 60_600.000_000_000_175
+        assert abs(have.mjd()[0].as_py() - expected_mjd_utc) * 86_400 < 50e-6
+        npt.assert_allclose(
+            have.et().to_numpy(zero_copy_only=False),
+            np.array([782_395_269.182_404_9]),
+            rtol=0,
+            atol=1e-6,
+        )
+
+    def test_empty_and_null_inputs(self):
+        empty = Timestamp.from_et([])
+        assert len(empty) == 0
+        assert empty.scale == "tdb"
+
+        with_null = Timestamp.from_et(
+            pa.chunked_array([[0.0, None], [86_400.0]], type=pa.float64())
+        )
+        assert with_null.days.to_pylist() == [51_544, None, 51_545]
+        assert with_null.nanos.to_pylist() == [
+            43_200_000_000_000,
+            None,
+            43_200_000_000_000,
+        ]
+
+        with_null_utc = Timestamp.from_et(pa.array([0.0, None]), scale="utc")
+        assert with_null_utc.scale == "utc"
+        assert with_null_utc.days[0].as_py() is not None
+        assert with_null_utc.days[1].as_py() is None
+        assert with_null_utc.nanos[1].as_py() is None
+
+    @pytest.mark.parametrize(
+        ("arrow_type", "values", "expected_nanos"),
+        [
+            (
+                pa.float32(),
+                [[0.5, None], [12_345.25, -43_200.5]],
+                [43_200_500_000_000, None, 55_545_250_000_000, 86_399_500_000_000],
+            ),
+            (
+                pa.int64(),
+                [[1, None], [12_345, -43_201]],
+                [43_201_000_000_000, None, 55_545_000_000_000, 86_399_000_000_000],
+            ),
+        ],
+        ids=["float32", "int64"],
+    )
+    def test_chunked_numeric_inputs_are_cast_consistently(
+        self, arrow_type, values, expected_nanos
+    ):
+        have = Timestamp.from_et(pa.chunked_array(values, type=arrow_type))
+        assert have.days.to_pylist() == [51_544, None, 51_544, 51_543]
+        assert have.nanos.to_pylist() == expected_nanos
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_rejects_non_finite_et(self, value):
+        with pytest.raises(ValueError, match="ET seconds must be finite"):
+            Timestamp.from_et([value])
+
+    @pytest.mark.parametrize("value", [float(2**63), -float(2**63) - 2048.0])
+    def test_rejects_out_of_range_et(self, value):
+        with pytest.raises(ValueError, match="outside the supported range"):
+            Timestamp.from_et([value])
+
+    def test_rejects_unknown_output_scale(self):
+        with pytest.raises(ValueError, match="Rescale from tdb to unknown"):
+            Timestamp.from_et([0.0], scale="unknown")
+
+
 class TestAstropyTime:
     ts = Timestamp.from_kwargs(
         days=[0, 50000, 60000],

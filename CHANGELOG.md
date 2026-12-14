@@ -6,6 +6,12 @@ This file contains notable changes in adam-core
 
 ### Fixed
 
+- `Timestamp.from_et` interprets SPICE ephemeris time as TDB seconds past
+  J2000, preserving split-date precision and making it the inverse of
+  `Timestamp.et` instead of treating seconds since J2000 as an absolute MJD.
+  Its `scale` argument now selects the returned representation after TDB
+  construction; non-finite or out-of-range ET values and unsupported output
+  scales are rejected instead of being silently interpreted as dates.
 - Strongly hyperbolic universal-variable propagation uses a finite bracket and
   progress-safeguarded Newton/bisection solve, including arc and light-time
   continuation. It avoids Stumpff overflow, preserves `Dual` derivatives, and
