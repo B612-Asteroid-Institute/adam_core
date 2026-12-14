@@ -191,9 +191,9 @@ class Observers(qv.Table):
         """Create observer states for an explicit NAIF integer body ID.
 
         This typed entry point bypasses body-name lookup, but shares the
-        Arrow-native observer resolver's SPK coverage and selected-frame safety
-        checks. ``code`` controls only the label retained in the returned table;
-        it does not participate in state resolution.
+        Arrow-native observer resolver's SPK coverage and frame-aware selected
+        route composition. ``code`` controls only the label retained in the
+        returned table; it does not participate in state resolution.
         """
         if isinstance(naif_id, bool) or not isinstance(naif_id, int):
             raise ValueError("naif_id must be an integer")

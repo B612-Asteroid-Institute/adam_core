@@ -428,8 +428,8 @@ impl PyAdamCoreSpiceBackend {
     }
 
     /// Internal Arrow crossing for ``Observers.from_naif_code``. The body ID
-    /// remains an integer through the Rust frame guard/state lookup; labels are
-    /// applied only by the Python table veneer after this returns.
+    /// remains an integer through SpiceKit's frame-aware Rust state lookup;
+    /// labels are applied only by the Python table veneer after this returns.
     fn _observer_states_from_naif_id_arrow<'py>(
         &self,
         py: Python<'py>,

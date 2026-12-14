@@ -13,7 +13,7 @@ adam_core_rs_coords = { version = "=0.8.0", path = "../adam_core_rs_coords" }
 rayon = "1"
 faer = { version = "0.22", default-features = false, features = ["std", "linalg", "rayon"] }
 serde_json = "1"
-spicekit = "0.2.3"
+spicekit = "=0.3.0"
 thiserror = "2"
 
 [dev-dependencies]
