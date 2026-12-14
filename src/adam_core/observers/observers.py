@@ -185,6 +185,46 @@ class Observers(qv.Table):
         return table_from_record_batch(cls, result)
 
     @classmethod
+    def from_naif_code(
+        cls, naif_id: int, times: Timestamp, *, code: str | None = None
+    ) -> Self:
+        """Create observer states for an explicit NAIF integer body ID.
+
+        This typed entry point bypasses body-name lookup, but shares the
+        Arrow-native observer resolver's SPK coverage and selected-frame safety
+        checks. ``code`` controls only the label retained in the returned table;
+        it does not participate in state resolution.
+        """
+        if isinstance(naif_id, bool) or not isinstance(naif_id, int):
+            raise ValueError("naif_id must be an integer")
+        if not -(2**31) <= naif_id < 2**31:
+            raise ValueError("naif_id must fit in a signed 32-bit integer")
+        if code is None:
+            code = str(naif_id)
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError("observer code label must be a non-empty string")
+
+        # Keep the typed integer identity through the Rust guard and state
+        # lookup. In particular, do not stringify through from_codes (where a
+        # decimal such as "399" correctly has MPC-site precedence), and do not
+        # call get_spice_body_state (which retains an unrelated legacy fallback).
+        from .._rust.arrow import ensure_spice_backend, table_from_record_batch
+
+        time_table = times.table.combine_chunks()
+        batch = pa.RecordBatch.from_arrays(
+            [
+                time_table.column("days").chunk(0),
+                time_table.column("nanos").chunk(0),
+            ],
+            names=["days", "nanos"],
+        )
+        result = ensure_spice_backend()._observer_states_from_naif_id_arrow(
+            batch, times.scale, naif_id
+        )
+        coordinates = table_from_record_batch(CartesianCoordinates, result)
+        return cls.from_kwargs(code=[code] * len(times), coordinates=coordinates)
+
+    @classmethod
     def from_code(cls, code: Union[str, OriginCodes], times: Timestamp) -> Self:
         """
         Instantiate an Observers table with a single code and multiple times.

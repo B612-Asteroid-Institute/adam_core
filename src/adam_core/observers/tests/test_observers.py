@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -285,6 +286,349 @@ def test_mpc_observatory_code() -> None:
 
         # Distance should be small (Earth radius is about 4.2e-5 AU)
         assert 1e-6 < earth_distance < 1e-4
+
+
+def test_signed_numeric_naif_observer_and_typed_label(tmp_path: Path) -> None:
+    """Signed NAIF text and the typed API share one Rust state path."""
+    from adam_core.spice import write_spk_type9
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60000.0, 60000.25, 60000.5], scale="tdb")
+    epochs = times.et().to_numpy(zero_copy_only=False)
+    states = np.column_stack(
+        [
+            np.linspace(1.0e7, 1.1e7, len(times)),
+            np.linspace(2.0e7, 2.1e7, len(times)),
+            np.linspace(3.0e7, 3.1e7, len(times)),
+            np.full(len(times), 1.0),
+            np.full(len(times), 2.0),
+            np.full(len(times), 3.0),
+        ]
+    )
+    kernel = tmp_path / "numeric-observer.bsp"
+    write_spk_type9(
+        kernel,
+        target=-95,
+        center=10,
+        frame="J2000",
+        segment_id="NUMERIC_OBSERVER",
+        degree=1,
+        states=states,
+        epochs_et=epochs,
+    )
+    register_spice_kernel(str(kernel))
+    try:
+        numeric = Observers.from_code("-95", times)
+        typed = Observers.from_naif_code(-95, times, code="TESS")
+        assert numeric.code.to_pylist() == ["-95"] * len(times)
+        assert typed.code.to_pylist() == ["TESS"] * len(times)
+        np.testing.assert_array_equal(
+            numeric.coordinates.values, typed.coordinates.values
+        )
+        with pytest.raises(ValueError, match="signed 32-bit"):
+            Observers.from_naif_code(2**31, times)
+        with pytest.raises(ValueError, match="signed 32-bit"):
+            Observers.from_code("2147483648", times)
+    finally:
+        unregister_spice_kernel(str(kernel))
+
+
+@pytest.mark.parametrize(
+    ("naif_id", "origin_code"),
+    [
+        (399, OriginCodes.EARTH),
+        (301, OriginCodes.MOON),
+        (499, OriginCodes.MARS),
+    ],
+)
+def test_typed_naif_id_bypasses_mpc_decimal_precedence(
+    naif_id: int, origin_code: OriginCodes, tmp_path: Path
+) -> None:
+    """Typed body IDs never become same-looking three-digit MPC sites."""
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60000.0, 60000.25], scale="tdb")
+    assert str(naif_id) in OBSERVATORY_CODES
+
+    # The default DE440 set exposes Earth and Moon but not the Mars centre 499.
+    # Add a J2000 direct segment so typed 499 can still be compared with the
+    # independent, established OriginCodes.MARS path.
+    extra_kernel = None
+    if naif_id == OriginCodes.MARS.value:
+        extra_kernel = tmp_path / "mars-499.bsp"
+        _write_observer_route_kernel(
+            extra_kernel,
+            times,
+            target=naif_id,
+            center=10,
+            frame="J2000",
+            position_km=2.5e8,
+        )
+        register_spice_kernel(str(extra_kernel))
+
+    try:
+        # F2 regression: from_naif_code must not stringify through from_codes.
+        with patch.object(
+            Observers,
+            "from_codes",
+            side_effect=AssertionError("typed NAIF identity entered the MPC text path"),
+        ):
+            typed = Observers.from_naif_code(naif_id, times, code=f"BODY {naif_id}")
+
+        expected = Observers.from_code(origin_code, times)
+        np.testing.assert_allclose(
+            typed.coordinates.values,
+            expected.coordinates.values,
+            rtol=1e-14,
+            atol=1e-14,
+        )
+        assert typed.code.to_pylist() == [f"BODY {naif_id}"] * len(times)
+
+        mpc_site = Observers.from_code(str(naif_id), times)
+        assert not np.allclose(
+            typed.coordinates.values[:, :3],
+            mpc_site.coordinates.values[:, :3],
+            rtol=0.0,
+            atol=1e-8,
+        )
+    finally:
+        if extra_kernel is not None:
+            unregister_spice_kernel(str(extra_kernel))
+
+
+def _write_observer_route_kernel(
+    path: Path,
+    times: Timestamp,
+    *,
+    target: int,
+    center: int,
+    frame: str,
+    position_km: float,
+) -> None:
+    from adam_core.spice import write_spk_type9
+
+    epochs = times.et().to_numpy(zero_copy_only=False)
+    states = np.zeros((len(times), 6), dtype=np.float64)
+    states[:, 0] = position_km
+    write_spk_type9(
+        path,
+        target=target,
+        center=center,
+        frame=frame,
+        segment_id=f"ROUTE_{target}_{center}_{frame}",
+        degree=1,
+        states=states,
+        epochs_et=epochs,
+    )
+
+
+def test_numeric_observer_rejects_actual_selected_unsafe_route_without_fallback(
+    tmp_path: Path,
+) -> None:
+    """String, batch, typed, and name paths reject a selected frame-17 edge."""
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60000.0, 60000.25], scale="tdb")
+    unsafe = tmp_path / "selected-ecliptic.bsp"
+    alias = tmp_path / "selected-ecliptic-alias.tk"
+    _write_observer_route_kernel(
+        unsafe,
+        times,
+        target=-95,
+        center=10,
+        frame="ECLIPJ2000",
+        position_km=1.0e7,
+    )
+    alias.write_text(
+        "\\begindata\n"
+        "  NAIF_BODY_NAME += ( 'CORE FRAME TEST' )\n"
+        "  NAIF_BODY_CODE += ( -95 )\n"
+        "\\begintext\n"
+    )
+    register_spice_kernel(str(unsafe))
+    register_spice_kernel(str(alias))
+    expected = r"route -95 relative to 10.*frame 17.*edge -95->10"
+    try:
+        # The typed path must not use get_spice_body_state's retained legacy
+        # fallback. All new observer entry points share the guarded Rust batch.
+        with patch(
+            "adam_core.utils.spice.get_spice_body_state",
+            side_effect=AssertionError("legacy state fallback was called"),
+        ):
+            with pytest.raises(RuntimeError, match=expected):
+                Observers.from_code("-95", times)
+            with pytest.raises(RuntimeError, match=expected):
+                Observers.from_codes(["500", "-95"], times)
+            with pytest.raises(RuntimeError, match=expected):
+                Observers.from_naif_code(-95, times, code="TESS")
+            with pytest.raises(RuntimeError, match=expected):
+                Observers.from_code("CORE FRAME TEST", times)
+        with pytest.raises(ValueError, match="not a valid MPC observatory code"):
+            Observers.from_code("UNKNOWN FRAME TEST", times)
+    finally:
+        unregister_spice_kernel(str(alias))
+        unregister_spice_kernel(str(unsafe))
+
+
+def test_numeric_observer_rejects_unsafe_edge_in_mixed_route(tmp_path: Path) -> None:
+    """A J2000 parent does not mask an unsafe selected child edge."""
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60001.0, 60001.25], scale="tdb")
+    parent = tmp_path / "mixed-parent-j2000.bsp"
+    child = tmp_path / "mixed-child-ecliptic.bsp"
+    _write_observer_route_kernel(
+        parent,
+        times,
+        target=42,
+        center=10,
+        frame="J2000",
+        position_km=2.0e7,
+    )
+    _write_observer_route_kernel(
+        child,
+        times,
+        target=-95,
+        center=42,
+        frame="ECLIPJ2000",
+        position_km=1.0e7,
+    )
+    register_spice_kernel(str(parent))
+    register_spice_kernel(str(child))
+    try:
+        with pytest.raises(
+            RuntimeError,
+            match=r"route -95 relative to 10.*frame 17.*edge -95->42",
+        ):
+            Observers.from_naif_code(-95, times)
+    finally:
+        unregister_spice_kernel(str(child))
+        unregister_spice_kernel(str(parent))
+
+
+def test_numeric_observer_checks_only_selected_spk_route(tmp_path: Path) -> None:
+    """A later J2000 file wins; removing it exposes and rejects frame 17."""
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60002.0, 60002.25], scale="tdb")
+    discarded = tmp_path / "lower-priority-ecliptic.bsp"
+    selected = tmp_path / "higher-priority-j2000.bsp"
+    _write_observer_route_kernel(
+        discarded,
+        times,
+        target=-95,
+        center=10,
+        frame="ECLIPJ2000",
+        position_km=1.0e7,
+    )
+    _write_observer_route_kernel(
+        selected,
+        times,
+        target=-95,
+        center=10,
+        frame="J2000",
+        position_km=2.0e7,
+    )
+    register_spice_kernel(str(discarded))
+    register_spice_kernel(str(selected))
+    try:
+        numeric = Observers.from_code("-95", times)
+        typed = Observers.from_naif_code(-95, times, code="SAFE SELECTED")
+        np.testing.assert_array_equal(
+            numeric.coordinates.values, typed.coordinates.values
+        )
+        assert typed.code.to_pylist() == ["SAFE SELECTED"] * len(times)
+
+        unregister_spice_kernel(str(selected))
+        with pytest.raises(RuntimeError, match=r"frame 17.*edge -95->10"):
+            Observers.from_code("-95", times)
+    finally:
+        # Unload is idempotent and protects the process-global test backend if
+        # an assertion above fails before the explicit selected-file unload.
+        unregister_spice_kernel(str(selected))
+        unregister_spice_kernel(str(discarded))
+
+
+def test_observer_path_aliases_cannot_desynchronize_frame_guard(tmp_path: Path) -> None:
+    """Public // and /./ aliases share pool identity through unload."""
+    from adam_core.utils.spice import (
+        list_registered_kernels,
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60003.0, 60003.25], scale="tdb")
+    unsafe = tmp_path / "alias-unsafe.bsp"
+    safe = tmp_path / "alias-safe.bsp"
+    _write_observer_route_kernel(
+        unsafe,
+        times,
+        target=-95,
+        center=10,
+        frame="ECLIPJ2000",
+        position_km=1.0e7,
+    )
+    _write_observer_route_kernel(
+        safe,
+        times,
+        target=-95,
+        center=10,
+        frame="J2000",
+        position_km=2.0e7,
+    )
+    double_slash = f"{tmp_path}//alias-safe.bsp"
+    dot_alias = f"{tmp_path}/./alias-safe.bsp"
+
+    register_spice_kernel(str(unsafe))
+    register_spice_kernel(str(safe))
+    register_spice_kernel(double_slash)
+    register_spice_kernel(dot_alias)
+    try:
+        registered = list_registered_kernels()
+        assert str(safe) in registered
+        assert double_slash not in registered
+        assert dot_alias not in registered
+        assert np.isfinite(Observers.from_code("-95", times).coordinates.values).all()
+
+        unregister_spice_kernel(str(safe))
+        registered = list_registered_kernels()
+        assert str(safe) not in registered
+        assert double_slash not in registered
+        assert dot_alias not in registered
+        with pytest.raises(RuntimeError, match=r"frame 17.*edge -95->10"):
+            Observers.from_code("-95", times)
+    finally:
+        unregister_spice_kernel(dot_alias)
+        unregister_spice_kernel(double_slash)
+        unregister_spice_kernel(str(safe))
+        unregister_spice_kernel(str(unsafe))
 
 
 def test_invalid_code() -> None:

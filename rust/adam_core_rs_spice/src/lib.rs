@@ -10,7 +10,7 @@ pub mod spk_product;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, RwLock, TryLockError};
 
 use adam_core_rs_coords::types::{
@@ -95,6 +95,22 @@ pub enum SpiceBackendError {
     UnsupportedFrame(String),
     #[error("invalid observer site {code}: {message}")]
     InvalidObserverSite { code: String, message: String },
+    #[error(
+        "observer SPK route metadata is inconsistent with the loaded kernel pool at {path}; refusing an unchecked observer state"
+    )]
+    ObserverSpkMetadataMismatch { path: String },
+    #[error(
+        "observer SPK route {target} relative to {origin} selects unsupported frame {frame} on edge {body}->{center} at epoch index {index} (et {et} TDB); pinned SpiceKit assumes J2000"
+    )]
+    UnsafeObserverSpkFrame {
+        target: i32,
+        origin: i32,
+        body: i32,
+        center: i32,
+        frame: i32,
+        index: usize,
+        et: f64,
+    },
     #[error("cannot parse MPC observatory codes: {0}")]
     ObsCodes(String),
     #[error(transparent)]
@@ -123,19 +139,34 @@ pub enum GlobalKernelInitializationError {
     Backend(#[from] SpiceBackendError),
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SpkSegmentRoute {
+    target: i32,
+    center: i32,
+    frame: i32,
+    start_et: f64,
+    end_et: f64,
+}
+
 enum Kernel {
-    /// An SPK or a binary PCK. Its reader lives in the backend's pool.
-    Binary { path: String },
+    /// An SPK reader lives in the backend's pool. Retain only routing metadata
+    /// here so observer safety checks make the same per-epoch segment choice.
+    Spk {
+        path: PathBuf,
+        segments: Vec<SpkSegmentRoute>,
+    },
+    /// A binary PCK reader lives in the backend's pool.
+    Pck { path: PathBuf },
     Text {
-        path: String,
+        path: PathBuf,
         content: TextKernelContent,
     },
 }
 
 impl Kernel {
-    fn path(&self) -> &str {
+    fn path(&self) -> &Path {
         match self {
-            Kernel::Binary { path } | Kernel::Text { path, .. } => path,
+            Kernel::Spk { path, .. } | Kernel::Pck { path } | Kernel::Text { path, .. } => path,
         }
     }
 }
@@ -244,7 +275,7 @@ fn all_kernel_paths_registered<P: AsRef<Path>>(
 ) -> bool {
     paths
         .iter()
-        .all(|path| backend.is_registered(&path.as_ref().display().to_string()))
+        .all(|path| backend.is_path_registered(path.as_ref()))
 }
 
 /// Initialize exact paths in the process-global backend without blocking an
@@ -609,17 +640,26 @@ impl AdamCoreSpiceBackend {
             let epochs: Vec<Epoch> = rows.iter().map(|&row| times.epochs[row]).collect();
             let group_times = TimeArray::new(times.scale, epochs)?;
             let coordinates = if let Some(site) = self.obscodes.get(code.as_str()) {
+                // MPC observatory codes deliberately win over numeric NAIF text.
+                // For example, "007" is an observatory code, not body 7.
                 self.ground_observer_state(site, &group_times, frame, origin)?
             } else {
-                let body_id = self.bodn2c(code).map_err(|_| {
-                    SpiceBackendError::InvalidObserverSite {
-                        code: code.clone(),
-                        message: format!(
-                            "{code} is not a valid MPC observatory code and was not found in SPICE kernels."
-                        ),
-                    }
-                })?;
-                self.state_batch(&OriginId::Naif(body_id), origin, frame, &group_times)?
+                let body_id = match parse_numeric_observer_id(code)? {
+                    Some(body_id) => body_id,
+                    None => self.bodn2c(code).map_err(|_| {
+                        SpiceBackendError::InvalidObserverSite {
+                            code: code.clone(),
+                            message: format!(
+                                "{code} is not a valid MPC observatory code and was not found in SPICE kernels."
+                            ),
+                        }
+                    })?,
+                };
+                // SpiceKit 0.2.3 reads every selected segment as J2000. The
+                // shared typed-NAIF path guards only the selected route at the
+                // actual epochs, after this string API has applied MPC/name
+                // precedence.
+                self.observer_states_from_naif_id(body_id, &group_times, frame, origin)?
             };
             let values = coordinates.values.cartesian().ok_or_else(|| {
                 SpiceBackendError::NotCovered(
@@ -633,17 +673,176 @@ impl AdamCoreSpiceBackend {
         Ok(out)
     }
 
+    /// Resolve one explicit integer NAIF observer without text/MPC lookup.
+    ///
+    /// This is the shared checked state path for the typed Python API and for
+    /// string codes only after their separate MPC/name precedence has resolved
+    /// an integer. Caller-facing labels are intentionally outside this method.
+    pub fn observer_states_from_naif_id(
+        &self,
+        body_id: i32,
+        times: &TimeArray,
+        frame: Frame,
+        origin: &OriginId,
+    ) -> Result<CoordinateBatch, SpiceBackendError> {
+        let origin_id = self.resolve_origin_id(origin)?;
+        let ets = et_seconds(times)?;
+        self.ensure_observer_spk_frames_safe(body_id, origin_id, &ets)?;
+        self.state_batch(&OriginId::Naif(body_id), origin, frame, times)
+    }
+
+    /// Fail closed when the route SpiceKit 0.2.3 will actually select for a
+    /// space-observer state contains a non-J2000 segment. The pinned pool
+    /// evaluates selected payloads as J2000 before combining/rotating them.
+    ///
+    /// This deliberately mirrors `KernelPool`'s per-epoch routing instead of
+    /// rejecting every segment in every loaded file: later files win, the last
+    /// covering segment in a selected file wins, and edges after the first
+    /// common node are discarded. If the walks do not meet, the normal pool
+    /// query retains ownership of its existing insufficient-data diagnostic.
+    fn ensure_observer_spk_frames_safe(
+        &self,
+        target: i32,
+        origin: i32,
+        ets: &[f64],
+    ) -> Result<(), SpiceBackendError> {
+        // Resolve pool path identity and load order once per observer batch.
+        // Per-epoch walks then scan only SPK segment slices; they do not
+        // allocate a loaded-path snapshot or repeat registry lookup per edge.
+        let route_kernels = self.observer_route_metadata()?;
+        for (index, &et) in ets.iter().enumerate() {
+            let (up_nodes, up_edges) =
+                self.observer_route_walk(&route_kernels, target, &[origin], et);
+            let (down_nodes, down_edges) =
+                self.observer_route_walk(&route_kernels, origin, &up_nodes, et);
+
+            let selected = down_nodes
+                .iter()
+                .enumerate()
+                .find_map(|(down_count, node)| {
+                    up_nodes
+                        .iter()
+                        .position(|up_node| up_node == node)
+                        .map(|up_count| (up_count, down_count))
+                });
+            let Some((up_count, down_count)) = selected else {
+                continue;
+            };
+
+            for edge in up_edges
+                .iter()
+                .take(up_count)
+                .chain(down_edges.iter().take(down_count))
+            {
+                if edge.frame != 1 {
+                    return Err(SpiceBackendError::UnsafeObserverSpkFrame {
+                        target,
+                        origin,
+                        body: edge.target,
+                        center: edge.center,
+                        frame: edge.frame,
+                        index,
+                        et,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Nodes and selected edges from `body` toward the barycentre. This is the
+    /// metadata-only counterpart of SpiceKit 0.2.3 `KernelPool::walk`.
+    fn observer_route_walk(
+        &self,
+        route_kernels: &[&[SpkSegmentRoute]],
+        body: i32,
+        stop: &[i32],
+        et: f64,
+    ) -> (Vec<i32>, Vec<SpkSegmentRoute>) {
+        const MAX_CHAIN: usize = 32;
+        let mut nodes = vec![body];
+        let mut edges = Vec::new();
+        while nodes.len() <= MAX_CHAIN {
+            let current = nodes[nodes.len() - 1];
+            if current == 0 || stop.contains(&current) {
+                break;
+            }
+            let Some(edge) = self.selected_observer_route_edge(route_kernels, current, et) else {
+                break;
+            };
+            if nodes.contains(&edge.center) {
+                break;
+            }
+            edges.push(edge);
+            nodes.push(edge.center);
+        }
+        (nodes, edges)
+    }
+
+    /// Build one highest-priority-first metadata view from the pool's current
+    /// loaded paths. Any binary path without a retained matching snapshot is an
+    /// invariant failure, not permission to skip the selected-frame guard.
+    fn observer_route_metadata(&self) -> Result<Vec<&[SpkSegmentRoute]>, SpiceBackendError> {
+        let mut route_kernels = Vec::new();
+        for loaded_path in self.pool.loaded().into_iter().rev() {
+            let kernel = self
+                .kernels
+                .iter()
+                .find(|kernel| kernel.path() == loaded_path)
+                .ok_or_else(|| SpiceBackendError::ObserverSpkMetadataMismatch {
+                    path: loaded_path.display().to_string(),
+                })?;
+            match kernel {
+                Kernel::Spk { segments, .. } => route_kernels.push(segments.as_slice()),
+                Kernel::Pck { .. } => {}
+                Kernel::Text { .. } => {
+                    return Err(SpiceBackendError::ObserverSpkMetadataMismatch {
+                        path: loaded_path.display().to_string(),
+                    });
+                }
+            }
+        }
+        Ok(route_kernels)
+    }
+
+    /// The edge selected by SpiceKit 0.2.3 `KernelPool::step`: highest-priority
+    /// loaded SPK file, then the last covering target segment in file order.
+    fn selected_observer_route_edge(
+        &self,
+        route_kernels: &[&[SpkSegmentRoute]],
+        body: i32,
+        et: f64,
+    ) -> Option<SpkSegmentRoute> {
+        for segments in route_kernels {
+            if let Some(segment) = segments.iter().rev().find(|segment| {
+                segment.target == body && segment.start_et <= et && et <= segment.end_et
+            }) {
+                return Some(*segment);
+            }
+        }
+        None
+    }
+
     /// Paths of every kernel currently loaded, in load order. The `kernels`
     /// Vec is the registry: `furnsh` is idempotent by path and `unload`
     /// removes by path, so this is the single source of truth for "what is
     /// loaded" (superseding the former Python-side registered-kernels set).
     pub fn registered_kernels(&self) -> Vec<String> {
-        self.kernels.iter().map(|k| k.path().to_string()).collect()
+        self.kernels
+            .iter()
+            .map(|kernel| kernel.path().display().to_string())
+            .collect()
     }
 
-    /// Whether `path` is currently loaded.
+    fn is_path_registered(&self, path: &Path) -> bool {
+        self.kernels.iter().any(|kernel| kernel.path() == path)
+    }
+
+    /// Whether `path` is currently loaded. Component-equivalent spellings
+    /// (for example repeated separators or `.`) have the same identity as the
+    /// Rust kernel pool; symlinks remain distinct paths.
     pub fn is_registered(&self, path: &str) -> bool {
-        self.kernels.iter().any(|k| k.path() == path)
+        self.is_path_registered(Path::new(path))
     }
 
     /// Unload every kernel and clear all custom name bindings. Used for test
@@ -905,16 +1104,48 @@ impl AdamCoreSpiceBackend {
     pub fn furnsh<P: AsRef<Path>>(&mut self, path: P) -> Result<(), SpiceBackendError> {
         let path = path.as_ref();
         let path_s = path.display().to_string();
-        if self.kernels.iter().any(|k| k.path() == path_s) {
+        if self.is_path_registered(path) {
             return Ok(());
         }
 
         match peek_daf_idword(path)? {
-            Some(idword) if idword.starts_with(b"DAF/SPK") || idword.starts_with(b"DAF/PCK") => {
+            Some(idword) if idword.starts_with(b"DAF/SPK") => {
+                // Capture route metadata in the same exclusive registration
+                // transaction and retain it for exactly the pool reader's
+                // lifetime. Kernel files are required to remain immutable
+                // while furnished; this deliberately does not canonicalize
+                // paths or claim protection from an external writer racing the
+                // two parser opens.
+                let reader = SpkFile::open(path).map_err(|source| SpiceBackendError::SpkOpen {
+                    path: path_s.clone(),
+                    source,
+                })?;
+                let segments = reader
+                    .segments()
+                    .iter()
+                    .map(|segment| SpkSegmentRoute {
+                        target: segment.target,
+                        center: segment.center,
+                        frame: segment.frame,
+                        start_et: segment.start_et,
+                        end_et: segment.end_et,
+                    })
+                    .collect();
                 self.pool
                     .furnish(path)
                     .map_err(|source| furnish_error(path_s.clone(), source))?;
-                self.kernels.push(Kernel::Binary { path: path_s });
+                self.kernels.push(Kernel::Spk {
+                    path: path.to_path_buf(),
+                    segments,
+                });
+            }
+            Some(idword) if idword.starts_with(b"DAF/PCK") => {
+                self.pool
+                    .furnish(path)
+                    .map_err(|source| furnish_error(path_s.clone(), source))?;
+                self.kernels.push(Kernel::Pck {
+                    path: path.to_path_buf(),
+                });
             }
             _ => {
                 let content =
@@ -927,7 +1158,7 @@ impl AdamCoreSpiceBackend {
                 }
                 let has_bindings = !content.bindings.is_empty();
                 self.kernels.push(Kernel::Text {
-                    path: path_s,
+                    path: path.to_path_buf(),
                     content,
                 });
                 if has_bindings {
@@ -939,14 +1170,14 @@ impl AdamCoreSpiceBackend {
     }
 
     pub fn unload<P: AsRef<Path>>(&mut self, path: P) {
-        let path_s = path.as_ref().display().to_string();
-        self.pool.unload(path.as_ref());
+        let path = path.as_ref();
+        self.pool.unload(path);
         let mut had_text = false;
-        self.kernels.retain(|k| {
-            if k.path() != path_s {
+        self.kernels.retain(|kernel| {
+            if kernel.path() != path {
                 return true;
             }
-            had_text |= matches!(k, Kernel::Text { .. });
+            had_text |= matches!(kernel, Kernel::Text { .. });
             false
         });
         if had_text {
@@ -1795,6 +2026,24 @@ fn slice_to_mat6(values: &[f64]) -> [[f64; 6]; 6] {
     m
 }
 
+fn parse_numeric_observer_id(code: &str) -> Result<Option<i32>, SpiceBackendError> {
+    let bytes = code.as_bytes();
+    let digits = match bytes {
+        [b'+' | b'-', digits @ ..] if !digits.is_empty() => digits,
+        digits if !digits.is_empty() => digits,
+        _ => return Ok(None),
+    };
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return Ok(None);
+    }
+    code.parse::<i32>()
+        .map(Some)
+        .map_err(|_| SpiceBackendError::InvalidObserverSite {
+            code: code.to_string(),
+            message: "numeric NAIF observer ID must fit in a signed 32-bit integer".to_string(),
+        })
+}
+
 fn normalize_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut prev_space = true;
@@ -2002,6 +2251,19 @@ mod tests {
     use tempfile::{tempdir, NamedTempFile};
 
     use super::*;
+
+    #[test]
+    fn numeric_observer_ids_are_strict_and_checked() {
+        assert_eq!(parse_numeric_observer_id("-95").unwrap(), Some(-95));
+        assert_eq!(parse_numeric_observer_id("+95").unwrap(), Some(95));
+        assert_eq!(parse_numeric_observer_id("007").unwrap(), Some(7));
+        assert_eq!(parse_numeric_observer_id("TESS").unwrap(), None);
+        assert_eq!(parse_numeric_observer_id("- 95").unwrap(), None);
+        assert!(matches!(
+            parse_numeric_observer_id("2147483648"),
+            Err(SpiceBackendError::InvalidObserverSite { .. })
+        ));
+    }
 
     #[test]
     fn resolve_chunked_stays_serial_when_nested_and_chunks_top_level_calls() {
@@ -2602,6 +2864,231 @@ mod tests {
             .unwrap();
         writer.write(&path).unwrap();
         path.display().to_string()
+    }
+
+    fn write_observer_route_spk(
+        dir: &Path,
+        name: &str,
+        segments: &[(i32, i32, i32, f64)],
+    ) -> String {
+        let path = dir.join(name);
+        let mut writer = SpkWriter::new_spk("adam-core-observer-route-test");
+        for &(target, center, frame_id, x_km) in segments {
+            writer
+                .add_type9(Type9Segment {
+                    target,
+                    center,
+                    frame_id,
+                    start_et: 0.0,
+                    end_et: 100.0,
+                    segment_id: format!("ROUTE {target} {center} {frame_id}"),
+                    degree: 1,
+                    states: vec![x_km, 0.0, 0.0, 0.0, 0.0, 0.0, x_km, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    epochs: vec![0.0, 100.0],
+                })
+                .unwrap();
+        }
+        writer.write(&path).unwrap();
+        path.display().to_string()
+    }
+
+    #[test]
+    fn observer_frame_guard_matches_selected_file_and_segment_priority() {
+        let dir = tempdir().unwrap();
+        // The last covering segment in one selected file wins. The discarded
+        // frame-17 segment must not cause an eager false rejection.
+        let selected_safe = write_observer_route_spk(
+            dir.path(),
+            "selected-safe.bsp",
+            &[(-95, 10, 17, 1.0), (-95, 10, 1, 2.0)],
+        );
+        let mut backend = AdamCoreSpiceBackend::new();
+        backend.furnsh(&selected_safe).unwrap();
+        backend
+            .ensure_observer_spk_frames_safe(-95, 10, &[50.0])
+            .expect("the last segment in file order is J2000");
+        assert!((backend.spkez(-95, 50.0, "J2000", 10).unwrap()[0] - 2.0).abs() < 1.0e-12);
+
+        // A later file has higher priority. Its last frame-17 segment is the
+        // actual selected edge and must fail before any state is returned.
+        let selected_unsafe = write_observer_route_spk(
+            dir.path(),
+            "selected-unsafe.bsp",
+            &[(-95, 10, 1, 3.0), (-95, 10, 17, 4.0)],
+        );
+        backend.furnsh(&selected_unsafe).unwrap();
+        let err = backend
+            .ensure_observer_spk_frames_safe(-95, 10, &[50.0])
+            .expect_err("the selected edge is frame 17");
+        assert!(matches!(
+            err,
+            SpiceBackendError::UnsafeObserverSpkFrame {
+                target: -95,
+                origin: 10,
+                body: -95,
+                center: 10,
+                frame: 17,
+                index: 0,
+                ..
+            }
+        ));
+
+        backend.unload(&selected_unsafe);
+        backend
+            .ensure_observer_spk_frames_safe(-95, 10, &[50.0])
+            .expect("unload restores the lower-priority selected J2000 edge");
+    }
+
+    #[test]
+    fn observer_registry_and_pool_share_component_normalized_path_identity() {
+        let dir = tempdir().unwrap();
+        let unsafe_path =
+            write_observer_route_spk(dir.path(), "alias-unsafe.bsp", &[(-95, 10, 17, 1.0)]);
+        let safe_path =
+            write_observer_route_spk(dir.path(), "alias-safe.bsp", &[(-95, 10, 1, 2.0)]);
+        let double_slash = format!("{}//alias-safe.bsp", dir.path().display());
+        let dot_alias = format!("{}/./alias-safe.bsp", dir.path().display());
+
+        let mut backend = AdamCoreSpiceBackend::new();
+        backend.furnsh(&unsafe_path).unwrap();
+        backend.furnsh(&safe_path).unwrap();
+        backend.furnsh(&double_slash).unwrap();
+        backend.furnsh(&dot_alias).unwrap();
+
+        // Component-equivalent aliases are one idempotent registration in
+        // both Core and KernelPool; they neither duplicate nor reprioritize it.
+        assert_eq!(
+            backend.registered_kernels(),
+            vec![unsafe_path.clone(), safe_path.clone()]
+        );
+        assert!(backend.is_registered(&double_slash));
+        assert!(backend.is_registered(&dot_alias));
+        backend
+            .ensure_observer_spk_frames_safe(-95, 10, &[50.0])
+            .expect("the normally higher-priority J2000 file is selected");
+        assert!((backend.spkez(-95, 50.0, "J2000", 10).unwrap()[0] - 2.0).abs() < 1.0e-12);
+
+        // Idempotent aliases use the load-time snapshot and do not reopen a
+        // registered path. Removing the directory entry cannot desynchronize
+        // Core metadata from the pool reader already held in memory.
+        std::fs::remove_file(&safe_path).unwrap();
+        backend.furnsh(&double_slash).unwrap();
+        backend
+            .ensure_observer_spk_frames_safe(-95, 10, &[50.0])
+            .expect("the loaded J2000 snapshot remains selected");
+
+        // Unloading through any equivalent spelling removes the same entry
+        // from both lifetimes. The lower-priority frame-17 route is exposed and
+        // rejected instead of reproducing R2's finite wrong-frame fail-open.
+        backend.unload(&dot_alias);
+        assert_eq!(backend.registered_kernels(), vec![unsafe_path]);
+        assert!((backend.spkez(-95, 50.0, "J2000", 10).unwrap()[0] - 1.0).abs() < 1.0e-12);
+        assert!(matches!(
+            backend.ensure_observer_spk_frames_safe(-95, 10, &[50.0]),
+            Err(SpiceBackendError::UnsafeObserverSpkFrame { frame: 17, .. })
+        ));
+    }
+
+    #[test]
+    fn failed_spk_registration_leaves_pool_and_metadata_unchanged() {
+        let dir = tempdir().unwrap();
+        let loaded = write_observer_route_spk(
+            dir.path(),
+            "loaded-before-failure.bsp",
+            &[(-95, 10, 17, 1.0)],
+        );
+        let malformed = dir.path().join("malformed.bsp");
+        std::fs::write(&malformed, b"DAF/SPK ").unwrap();
+
+        let mut backend = AdamCoreSpiceBackend::new();
+        backend.furnsh(&loaded).unwrap();
+        let registered_before = backend.registered_kernels();
+        let pool_before = backend
+            .pool
+            .loaded()
+            .iter()
+            .map(|path| path.to_path_buf())
+            .collect::<Vec<_>>();
+
+        assert!(matches!(
+            backend.furnsh(&malformed),
+            Err(SpiceBackendError::SpkOpen { .. })
+        ));
+        assert_eq!(backend.registered_kernels(), registered_before);
+        assert_eq!(backend.pool.loaded(), pool_before);
+        assert!(matches!(
+            backend.ensure_observer_spk_frames_safe(-95, 10, &[50.0]),
+            Err(SpiceBackendError::UnsafeObserverSpkFrame { frame: 17, .. })
+        ));
+    }
+
+    #[test]
+    fn observer_guard_fails_closed_if_pool_metadata_invariant_is_broken() {
+        let dir = tempdir().unwrap();
+        let path =
+            write_observer_route_spk(dir.path(), "metadata-mismatch.bsp", &[(-95, 10, 1, 1.0)]);
+        let mut backend = AdamCoreSpiceBackend::new();
+        backend.furnsh(&path).unwrap();
+
+        // This corruption is impossible through public lifecycle methods, but
+        // proves that a future registration failure cannot turn missing route
+        // metadata into an unchecked state.
+        backend.kernels.clear();
+        let err = backend
+            .ensure_observer_spk_frames_safe(-95, 10, &[50.0])
+            .expect_err("loaded pool paths require a matching metadata snapshot");
+        assert!(matches!(
+            err,
+            SpiceBackendError::ObserverSpkMetadataMismatch { path: ref p } if p == &path
+        ));
+    }
+
+    #[test]
+    fn observer_frame_guard_is_qualified_against_locked_spicekit_0_2_3() {
+        let lock = include_str!("../../../Cargo.lock");
+        assert!(lock.contains(
+            "name = \"spicekit\"\nversion = \"0.2.3\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"be636b2fdf4077e7c45f093ebb3f589f0f5416c4022a3420ec1f68c111fe4207\""
+        ));
+    }
+
+    #[test]
+    fn observer_frame_guard_checks_only_edges_before_first_common_node() {
+        let dir = tempdir().unwrap();
+        let routes = write_observer_route_spk(
+            dir.path(),
+            "mixed-route.bsp",
+            &[
+                (-95, 42, 17, 1.0),
+                (42, 10, 1, 2.0),
+                // Origin 10 already meets the target walk. This unrelated
+                // outgoing edge is discarded by KernelPool and must not mask
+                // the selected unsafe -95 -> 42 edge or add another eager ban.
+                (10, 0, 17, 3.0),
+            ],
+        );
+        let mut backend = AdamCoreSpiceBackend::new();
+        backend.furnsh(&routes).unwrap();
+        let err = backend
+            .ensure_observer_spk_frames_safe(-95, 10, &[50.0])
+            .expect_err("the selected child edge is frame 17");
+        assert!(matches!(
+            err,
+            SpiceBackendError::UnsafeObserverSpkFrame {
+                body: -95,
+                center: 42,
+                frame: 17,
+                ..
+            }
+        ));
+
+        // The same origin-relative route with both selected edges in J2000 is
+        // accepted even though the discarded origin edge remains frame 17.
+        let safe_child =
+            write_observer_route_spk(dir.path(), "safe-child-override.bsp", &[(-95, 42, 1, 4.0)]);
+        backend.furnsh(&safe_child).unwrap();
+        backend
+            .ensure_observer_spk_frames_safe(-95, 10, &[50.0])
+            .expect("all selected edges before the common node are J2000");
     }
 
     #[test]

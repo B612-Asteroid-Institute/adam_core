@@ -12,13 +12,13 @@
     "plotting_policy": "plotting/display may remain Python; all other symbols require review"
   },
   "summary": {
-    "symbols": 747,
+    "symbols": 750,
     "by_kind": {
       "class": 123,
-      "classmethod": 42,
+      "classmethod": 43,
       "constant": 101,
       "constructor": 5,
-      "function": 236,
+      "function": 238,
       "method": 152,
       "property": 88
     },
@@ -28,19 +28,20 @@
       "dynamics": 59,
       "missions": 16,
       "observations": 63,
-      "observers": 19,
+      "observers": 20,
       "orbit_determination": 109,
       "orbits": 116,
       "photometry": 69,
       "propagator": 8,
+      "spice": 2,
       "time": 38,
       "utils": 71
     },
     "by_implementation_class": {
       "compatibility_data_or_external_generic": 222,
-      "mixed_rust_python_gap": 96,
+      "mixed_rust_python_gap": 97,
       "plotting_exemption_candidate": 16,
-      "python_gap_or_external_boundary": 263,
+      "python_gap_or_external_boundary": 265,
       "rust_veneer_candidate_see_domain_audit": 150
     },
     "plotting_exemption_candidates": 16,
@@ -49,7 +50,7 @@
   "frozen_updated_upstream_reconciliation": {
     "commit": "757c09fca86adf9e3d5899952db3d379e09413f6",
     "upstream_symbols": 600,
-    "current_symbols": 747,
+    "current_symbols": 750,
     "upstream_only_symbols": 22,
     "all_upstream_only_symbols_classified": true,
     "disposition": "The listed upstream implementation helpers are intentionally retired; their useful public workflows are Rust-backed or are explicit provider boundaries in the referenced domain audit.",
@@ -9249,7 +9250,7 @@
       "kind": "classmethod",
       "domain": "observers",
       "source": "src/adam_core/observers/observers.py",
-      "line": 188,
+      "line": 228,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -9298,6 +9299,34 @@
       "audit_document": "migration/public_surface/coordinates_time_observers.md"
     },
     {
+      "id": "adam_core.observers.observers:Observers.from_naif_code",
+      "module": "adam_core.observers.observers",
+      "qualname": "Observers.from_naif_code",
+      "name": "from_naif_code",
+      "kind": "classmethod",
+      "domain": "observers",
+      "source": "src/adam_core/observers/observers.py",
+      "line": 188,
+      "explicit_export": null,
+      "plotting_exemption_candidate": false,
+      "signals": {
+        "plotting": false,
+        "rust_reference": true,
+        "python_loop": true,
+        "numpy_reference": false,
+        "pyarrow_reference": true,
+        "quivr_reference": false,
+        "external_io_reference": false
+      },
+      "review_status": "domain_audited",
+      "implementation_class": "mixed_rust_python_gap",
+      "rust_entrypoint": null,
+      "parity_coverage": "see_domain_audit",
+      "native_timing": "missing_or_partial_see_domain_audit",
+      "tracking_issue": "personal-cmy.37.2",
+      "audit_document": "migration/public_surface/coordinates_time_observers.md"
+    },
+    {
       "id": "adam_core.observers.observers:Observers.iterate_codes",
       "module": "adam_core.observers.observers",
       "qualname": "Observers.iterate_codes",
@@ -9305,7 +9334,7 @@
       "kind": "method",
       "domain": "observers",
       "source": "src/adam_core/observers/observers.py",
-      "line": 241,
+      "line": 281,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18034,6 +18063,62 @@
       "audit_document": "migration/public_surface/dynamics_od.md"
     },
     {
+      "id": "adam_core.spice:spk_coverage",
+      "module": "adam_core.spice",
+      "qualname": "spk_coverage",
+      "name": "spk_coverage",
+      "kind": "function",
+      "domain": "spice",
+      "source": "src/adam_core/spice.py",
+      "line": 81,
+      "explicit_export": null,
+      "plotting_exemption_candidate": false,
+      "signals": {
+        "plotting": false,
+        "rust_reference": false,
+        "python_loop": true,
+        "numpy_reference": false,
+        "pyarrow_reference": false,
+        "quivr_reference": false,
+        "external_io_reference": true
+      },
+      "review_status": "domain_audited",
+      "implementation_class": "python_gap_or_external_boundary",
+      "rust_entrypoint": null,
+      "parity_coverage": "see_domain_audit",
+      "native_timing": "missing_or_not_applicable_see_domain_audit",
+      "tracking_issue": "personal-cmy.37.2",
+      "audit_document": "migration/public_surface/coordinates_time_observers.md"
+    },
+    {
+      "id": "adam_core.spice:write_spk_type9",
+      "module": "adam_core.spice",
+      "qualname": "write_spk_type9",
+      "name": "write_spk_type9",
+      "kind": "function",
+      "domain": "spice",
+      "source": "src/adam_core/spice.py",
+      "line": 30,
+      "explicit_export": null,
+      "plotting_exemption_candidate": false,
+      "signals": {
+        "plotting": false,
+        "rust_reference": false,
+        "python_loop": false,
+        "numpy_reference": true,
+        "pyarrow_reference": false,
+        "quivr_reference": false,
+        "external_io_reference": false
+      },
+      "review_status": "domain_audited",
+      "implementation_class": "python_gap_or_external_boundary",
+      "rust_entrypoint": null,
+      "parity_coverage": "see_domain_audit",
+      "native_timing": "missing_or_not_applicable_see_domain_audit",
+      "tracking_issue": "personal-cmy.37.2",
+      "audit_document": "migration/public_surface/coordinates_time_observers.md"
+    },
+    {
       "id": "adam_core.time.time:SCALES",
       "module": "adam_core.time.time",
       "qualname": "SCALES",
@@ -20393,7 +20478,7 @@
       "kind": "method",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 180,
+      "line": 187,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -20421,7 +20506,7 @@
       "kind": "method",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 300,
+      "line": 307,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -20449,7 +20534,7 @@
       "kind": "method",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 223,
+      "line": 230,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -20477,7 +20562,7 @@
       "kind": "method",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 259,
+      "line": 266,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -20505,7 +20590,7 @@
       "kind": "method",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 321,
+      "line": 328,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -20561,7 +20646,7 @@
       "kind": "method",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 282,
+      "line": 289,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -20785,7 +20870,7 @@
       "kind": "method",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 291,
+      "line": 298,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -20813,7 +20898,7 @@
       "kind": "method",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 199,
+      "line": 206,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -20897,7 +20982,7 @@
       "kind": "method",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 250,
+      "line": 257,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -20981,7 +21066,7 @@
       "kind": "method",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 287,
+      "line": 294,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -21065,7 +21150,7 @@
       "kind": "function",
       "domain": "utils",
       "source": "src/adam_core/utils/spice_backend.py",
-      "line": 337,
+      "line": 344,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {

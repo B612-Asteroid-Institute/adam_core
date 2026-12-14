@@ -177,6 +177,13 @@ class RustBackend:
         with self._lock:
             return self._inner.observer_states_from_codes_arrow(batch, time_scale)
 
+    def _observer_states_from_naif_id_arrow(self, batch, time_scale: str, body_id: int):
+        """Internal typed-NAIF observer crossing; no string/MPC lookup."""
+        with self._lock:
+            return self._inner._observer_states_from_naif_id_arrow(
+                batch, time_scale, body_id
+            )
+
     def benchmark_observer_states_from_codes_arrow_rust(
         self,
         batch,
