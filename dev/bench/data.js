@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797177672466,
+  "lastUpdate": 1797362673902,
   "repoUrl": "https://github.com/B612-Asteroid-Institute/adam_core",
   "entries": {
     "Python Benchmark": [
@@ -70168,6 +70168,856 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000017336923685909882",
             "extra": "mean: 1.392200571444846 msec\nrounds: 7"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "akoumjian@users.noreply.github.com",
+            "name": "Alec Koumjian",
+            "username": "akoumjian"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "020ca1814027d74052188b70c6da3d0f2f48cced",
+          "message": "Interpret Timestamp.from_et relative to J2000 TDB (#246)\n\n* Interpret Timestamp.from_et relative to J2000 TDB\n\nConstruct split epochs from SPICE ephemeris seconds before converting to the requested scale. Preserve nullable inputs and validate the conversion against independent UTC and split-epoch references.\n\n* Finish exact SPK edge ET precision handling\n\n---------\n\nCo-authored-by: GitHub <noreply@github.com>",
+          "timestamp": "2026-12-15T18:51:21Z",
+          "tree_id": "e5a3946ab5e9c4780950c4293cbe158d07d5006c",
+          "url": "https://github.com/B612-Asteroid-Institute/adam_core/commit/020ca1814027d74052188b70c6da3d0f2f48cced"
+        },
+        "date": 1797362666200,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SUN,-frame=equatorial,-to=SphericalCoordinates,]",
+            "value": 2109.0067241755723,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003216679724130512",
+            "extra": "mean: 474.15685712946595 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SUN,-frame=equatorial,-to=KeplerianCoordinates,]",
+            "value": 1722.5981998222094,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000018073323462370784",
+            "extra": "mean: 580.5184285593766 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SUN,-frame=equatorial,-to=CometaryCoordinates,]",
+            "value": 1723.1978120411843,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000009722838087245068",
+            "extra": "mean: 580.3164285680396 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SUN,-frame=ecliptic,-to=SphericalCoordinates,]",
+            "value": 2099.356547294463,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000019570934064605184",
+            "extra": "mean: 476.33642855414234 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SUN,-frame=ecliptic,-to=KeplerianCoordinates,]",
+            "value": 1713.7247317419412,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001840181825106165",
+            "extra": "mean: 583.5242857139226 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SUN,-frame=ecliptic,-to=CometaryCoordinates,]",
+            "value": 1727.2444183571542,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000014625390582179065",
+            "extra": "mean: 578.9568571604573 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-to=SphericalCoordinates,]",
+            "value": 2075.8836294720422,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000014654750907279745",
+            "extra": "mean: 481.7225714402541 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-to=KeplerianCoordinates,]",
+            "value": 1709.9387011078147,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000160488650162079",
+            "extra": "mean: 584.8162857254076 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-to=CometaryCoordinates,]",
+            "value": 1667.317714523383,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000027282231843188437",
+            "extra": "mean: 599.7657142903076 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-to=SphericalCoordinates,]",
+            "value": 2081.7348583961802,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000013434212651251113",
+            "extra": "mean: 480.3685714185641 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-to=KeplerianCoordinates,]",
+            "value": 1710.7845412576348,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000014113258206179027",
+            "extra": "mean: 584.5271428890035 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[1-origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-to=CometaryCoordinates,]",
+            "value": 1713.7515833873401,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000012601013768819447",
+            "extra": "mean: 583.5151428560234 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SUN,-frame=equatorial,-to=SphericalCoordinates,]",
+            "value": 1711.031262897787,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000022575149518040008",
+            "extra": "mean: 584.4428571728192 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SUN,-frame=equatorial,-to=KeplerianCoordinates,]",
+            "value": 1477.15225307616,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002175282100719508",
+            "extra": "mean: 676.9782856963502 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SUN,-frame=equatorial,-to=CometaryCoordinates,]",
+            "value": 1458.2965721022051,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000014985068777457636",
+            "extra": "mean: 685.7315714309411 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SUN,-frame=ecliptic,-to=SphericalCoordinates,]",
+            "value": 1776.1507109794115,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002732856515888631",
+            "extra": "mean: 563.0152857065696 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SUN,-frame=ecliptic,-to=KeplerianCoordinates,]",
+            "value": 1478.26184280325,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000024429194676620154",
+            "extra": "mean: 676.4701428697404 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SUN,-frame=ecliptic,-to=CometaryCoordinates,]",
+            "value": 1451.6307308309902,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000016385498683076715",
+            "extra": "mean: 688.8804285836159 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-to=SphericalCoordinates,]",
+            "value": 1694.7621922458059,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000018930347160118432",
+            "extra": "mean: 590.0532856912832 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-to=KeplerianCoordinates,]",
+            "value": 1417.0399048911047,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000028129752159160816",
+            "extra": "mean: 705.6964285538925 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-to=CometaryCoordinates,]",
+            "value": 1420.1453295334707,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002588828734017895",
+            "extra": "mean: 704.153285726404 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-to=SphericalCoordinates,]",
+            "value": 1703.127379923547,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002198040721361884",
+            "extra": "mean: 587.1551428201981 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-to=KeplerianCoordinates,]",
+            "value": 1441.1040339469614,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000017670406614397004",
+            "extra": "mean: 693.9124285573987 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[50-origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-to=CometaryCoordinates,]",
+            "value": 1419.0809625958623,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002255121485837444",
+            "extra": "mean: 704.6814285851203 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SUN,-frame=equatorial,-to=SphericalCoordinates,]",
+            "value": 1708.1365621529553,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000027908517373421304",
+            "extra": "mean: 585.433285696776 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SUN,-frame=equatorial,-to=KeplerianCoordinates,]",
+            "value": 1422.2641225810862,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000016327188030210425",
+            "extra": "mean: 703.1042857111711 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SUN,-frame=equatorial,-to=CometaryCoordinates,]",
+            "value": 1423.9919866415814,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002158512085117615",
+            "extra": "mean: 702.2511428301316 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SUN,-frame=ecliptic,-to=SphericalCoordinates,]",
+            "value": 1737.2822255521949,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000016839674602150426",
+            "extra": "mean: 575.6117142579699 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SUN,-frame=ecliptic,-to=KeplerianCoordinates,]",
+            "value": 1440.4670405261215,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000025153502578278485",
+            "extra": "mean: 694.2192857357961 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SUN,-frame=ecliptic,-to=CometaryCoordinates,]",
+            "value": 1418.5679192116472,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002020138020783522",
+            "extra": "mean: 704.9362857125222 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-to=SphericalCoordinates,]",
+            "value": 1670.7616237878365,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002161289510016731",
+            "extra": "mean: 598.5294285924933 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-to=KeplerianCoordinates,]",
+            "value": 1372.8036611749392,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000195887044831884",
+            "extra": "mean: 728.436285742516 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-to=CometaryCoordinates,]",
+            "value": 1363.5132047528405,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002172726803098038",
+            "extra": "mean: 733.3995714264217 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-to=SphericalCoordinates,]",
+            "value": 1666.6892860199694,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000016154086290889132",
+            "extra": "mean: 599.9918571433227 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-to=KeplerianCoordinates,]",
+            "value": 1388.4880455598243,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000021531999070233028",
+            "extra": "mean: 720.2078571708626 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_transform_cartesian_coordinates[100-origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-to=CometaryCoordinates,]",
+            "value": 1334.9166716796806,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002514930658674616",
+            "extra": "mean: 749.1104285496217 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_coordinate_covariances_to_matrix",
+            "value": 599.3924739147722,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00004587424205572324",
+            "extra": "mean: 1.6683559495980431 msec\nrounds: 496"
+          },
+          {
+            "name": "src/adam_core/coordinates/tests/test_benchmarks.py::test_benchmark_coordinate_covariances_from_matrix",
+            "value": 20645.232707417,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000004867178288023042",
+            "extra": "mean: 48.43733244240644 usec\nrounds: 7114"
+          },
+          {
+            "name": "src/adam_core/dynamics/tests/test_propagation.py::test_benchmark_propagate_2body_single",
+            "value": 1307.0012268490173,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000018885195016387634",
+            "extra": "mean: 765.1102228961554 usec\nrounds: 987"
+          },
+          {
+            "name": "src/adam_core/dynamics/tests/test_propagation.py::test_benchmark_propagate_2body_matrix[times=1-orbits=1]",
+            "value": 1250.7567778066145,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006257233744797231",
+            "extra": "mean: 799.5159552552229 usec\nrounds: 894"
+          },
+          {
+            "name": "src/adam_core/dynamics/tests/test_propagation.py::test_benchmark_propagate_2body_matrix[times=1-orbits=5]",
+            "value": 1256.4327263468876,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000021960148252509993",
+            "extra": "mean: 795.9041332101618 usec\nrounds: 1081"
+          },
+          {
+            "name": "src/adam_core/dynamics/tests/test_propagation.py::test_benchmark_propagate_2body_matrix[times=1-orbits=20]",
+            "value": 969.7729842275369,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002135254165434945",
+            "extra": "mean: 1.0311691666648561 msec\nrounds: 882"
+          },
+          {
+            "name": "src/adam_core/dynamics/tests/test_propagation.py::test_benchmark_propagate_2body_matrix[times=10-orbits=1]",
+            "value": 973.5073745707633,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006615304770075177",
+            "extra": "mean: 1.0272135847362407 msec\nrounds: 891"
+          },
+          {
+            "name": "src/adam_core/dynamics/tests/test_propagation.py::test_benchmark_propagate_2body_matrix[times=10-orbits=5]",
+            "value": 592.4789479745125,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00004599763793431913",
+            "extra": "mean: 1.687823682881334 msec\nrounds: 555"
+          },
+          {
+            "name": "src/adam_core/dynamics/tests/test_propagation.py::test_benchmark_propagate_2body_matrix[times=10-orbits=20]",
+            "value": 226.66383502874774,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000035836414771163637",
+            "extra": "mean: 4.411819820630716 msec\nrounds: 223"
+          },
+          {
+            "name": "src/adam_core/dynamics/tests/test_propagation.py::test_benchmark_propagate_2body_matrix[times=100-orbits=1]",
+            "value": 447.4374493479277,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000229045442730408",
+            "extra": "mean: 2.2349492682325733 msec\nrounds: 425"
+          },
+          {
+            "name": "src/adam_core/dynamics/tests/test_propagation.py::test_benchmark_propagate_2body_matrix[times=100-orbits=5]",
+            "value": 127.2507373169886,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006365377291819586",
+            "extra": "mean: 7.858500634923198 msec\nrounds: 126"
+          },
+          {
+            "name": "src/adam_core/dynamics/tests/test_propagation.py::test_benchmark_propagate_2body_matrix[times=100-orbits=20]",
+            "value": 36.0419651016568,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006139539503424757",
+            "extra": "mean: 27.745434999992032 msec\nrounds: 36"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SUN,-frame=equatorial,-code=X05,-times=1,]",
+            "value": 1412.828197400089,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000028538566145346925",
+            "extra": "mean: 707.8001428908465 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SUN,-frame=equatorial,-code=X05,-times=10000,]",
+            "value": 393.83207214116385,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000045632073114556143",
+            "extra": "mean: 2.539153285722153 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SUN,-frame=equatorial,-code=500,-times=1,]",
+            "value": 1975.6325481766949,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001327578142262145",
+            "extra": "mean: 506.1669999934436 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SUN,-frame=equatorial,-code=500,-times=10000,]",
+            "value": 414.12235316074594,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0003552719782284813",
+            "extra": "mean: 2.4147452857050666 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SUN,-frame=ecliptic,-code=X05,-times=1,]",
+            "value": 1375.0545847808385,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000056248613331762617",
+            "extra": "mean: 727.2438571297764 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SUN,-frame=ecliptic,-code=X05,-times=10000,]",
+            "value": 397.22399443551853,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000273093316420884",
+            "extra": "mean: 2.51747128574412 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SUN,-frame=ecliptic,-code=500,-times=1,]",
+            "value": 1966.6959705032918,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000013980914591412009",
+            "extra": "mean: 508.4669999827643 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SUN,-frame=ecliptic,-code=500,-times=10000,]",
+            "value": 442.2411289403001,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001102710067289707",
+            "extra": "mean: 2.2612098571568953 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-code=X05,-times=1,]",
+            "value": 1443.688318417806,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000013947025426456143",
+            "extra": "mean: 692.670285713705 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-code=X05,-times=10000,]",
+            "value": 491.5165645272734,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006027051366147887",
+            "extra": "mean: 2.034519428580747 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-code=500,-times=1,]",
+            "value": 1969.2232904558014,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000014143914224018615",
+            "extra": "mean: 507.814428585464 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SOLAR_SYSTEM_BARYCENTER,-frame=equatorial,-code=500,-times=10000,]",
+            "value": 555.3439518870372,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009670975734716073",
+            "extra": "mean: 1.8006858571197881 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-code=X05,-times=1,]",
+            "value": 1463.3887315899615,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000016957080126315102",
+            "extra": "mean: 683.345428602219 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-code=X05,-times=10000,]",
+            "value": 492.1494776068533,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000016826335362330155",
+            "extra": "mean: 2.031903000004474 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-code=500,-times=1,]",
+            "value": 1953.9580491072068,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000016935329504002814",
+            "extra": "mean: 511.78171427831586 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/observers/tests/test_benchmarks.py::test_benchmark_get_observer_state_compute[origin=SOLAR_SYSTEM_BARYCENTER,-frame=ecliptic,-code=500,-times=10000,]",
+            "value": 563.7939271981285,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00004404747962551969",
+            "extra": "mean: 1.7736977142866246 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/orbits/tests/test_benchmarks.py::test_benchmark_group_real_orbits",
+            "value": 107.3676762488412,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002089429242876404",
+            "extra": "mean: 9.31379009900843 msec\nrounds: 101"
+          },
+          {
+            "name": "src/adam_core/orbits/tests/test_benchmarks.py::test_benchmark_classify_real_orbits",
+            "value": 3453.5943554151436,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000013524156068619314",
+            "extra": "mean: 289.5534035234991 usec\nrounds: 2555"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_apparent_magnitude[n=256]",
+            "value": 5088.5088380919615,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010074067913732096",
+            "extra": "mean: 196.52122690917247 usec\nrounds: 3248"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_apparent_magnitude[n=16384]",
+            "value": 623.7602171261055,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000046775348123717846",
+            "extra": "mean: 1.6031801524748897 msec\nrounds: 505"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_apparent_magnitude[n=65536]",
+            "value": 132.61503811612943,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006486367251770309",
+            "extra": "mean: 7.5406229505006195 msec\nrounds: 101"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_apparent_magnitude[n=262144]",
+            "value": 32.91638563673385,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0030872064779400806",
+            "extra": "mean: 30.380006208337324 msec\nrounds: 24"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_apparent_magnitude[n=1048576]",
+            "value": 9.856848535307599,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000986046753753735",
+            "extra": "mean: 101.45230459999084 msec\nrounds: 10"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_phase_angle[n=256]",
+            "value": 2264.8927504876015,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002727047060497614",
+            "extra": "mean: 441.52201016348926 usec\nrounds: 1574"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_phase_angle[n=16384]",
+            "value": 348.3857464227199,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000053314391152537916",
+            "extra": "mean: 2.8703814959944793 msec\nrounds: 250"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_phase_angle[n=65536]",
+            "value": 89.09172631223677,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001753906500724086",
+            "extra": "mean: 11.224386835825065 msec\nrounds: 67"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_phase_angle[n=262144]",
+            "value": 20.14221461515161,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0017782821391078827",
+            "extra": "mean: 49.64697373682875 msec\nrounds: 19"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_phase_angle[n=1048576]",
+            "value": 4.635992628241208,
+            "unit": "iter/sec",
+            "range": "stddev: 0.007038390002291819",
+            "extra": "mean: 215.70353540000724 msec\nrounds: 5"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_apparent_magnitude_and_phase[n=256]",
+            "value": 4900.107110175581,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001517959940125902",
+            "extra": "mean: 204.07717168536914 usec\nrounds: 3122"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_apparent_magnitude_and_phase[n=16384]",
+            "value": 578.2238133931653,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006262243471837485",
+            "extra": "mean: 1.7294341340453347 msec\nrounds: 373"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_apparent_magnitude_and_phase[n=65536]",
+            "value": 160.25827427159186,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001438591969096676",
+            "extra": "mean: 6.239927420566669 msec\nrounds: 107"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_apparent_magnitude_and_phase[n=262144]",
+            "value": 40.42481655722947,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006635053781664988",
+            "extra": "mean: 24.73727984848858 msec\nrounds: 33"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_calculate_apparent_magnitude_and_phase[n=1048576]",
+            "value": 8.913202926848863,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0023409681661743027",
+            "extra": "mean: 112.19311488889616 msec\nrounds: 9"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_convert_magnitude_bandpass[n=256]",
+            "value": 8012.818969110333,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000046130029238153186",
+            "extra": "mean: 124.80002404335244 usec\nrounds: 707"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_convert_magnitude_bandpass[n=16384]",
+            "value": 336.03466082723276,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00018293209753298051",
+            "extra": "mean: 2.9758834923107385 msec\nrounds: 325"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_convert_magnitude_bandpass[n=65536]",
+            "value": 87.22622287926546,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0004125197982969932",
+            "extra": "mean: 11.464442308640994 msec\nrounds: 81"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_convert_magnitude_bandpass[n=262144]",
+            "value": 22.097919995820238,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0011908994510740746",
+            "extra": "mean: 45.253127904759694 msec\nrounds: 21"
+          },
+          {
+            "name": "src/adam_core/photometry/tests/test_benchmarks.py::test_benchmark_convert_magnitude_bandpass[n=1048576]",
+            "value": 5.5403438459063254,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004360420990352968",
+            "extra": "mean: 180.4942125999787 msec\nrounds: 5"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tai-tai]",
+            "value": 632998.7170092977,
+            "unit": "iter/sec",
+            "range": "stddev: 2.8796036109520495e-7",
+            "extra": "mean: 1.579782032931532 usec\nrounds: 175132"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tai-utc]",
+            "value": 15268.256750032117,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006851682738372818",
+            "extra": "mean: 65.49536180663823 usec\nrounds: 6708"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tai-tdb]",
+            "value": 15687.388036303868,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006177664270392327",
+            "extra": "mean: 63.74547487993493 usec\nrounds: 9992"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tai-tt]",
+            "value": 15824.326070971909,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000067296358809076064",
+            "extra": "mean: 63.193844433880614 usec\nrounds: 7778"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[utc-tai]",
+            "value": 14776.315965254162,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006515914857786308",
+            "extra": "mean: 67.67586740507274 usec\nrounds: 9397"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[utc-utc]",
+            "value": 609168.334906716,
+            "unit": "iter/sec",
+            "range": "stddev: 2.8979664513930105e-7",
+            "extra": "mean: 1.6415823717316713 usec\nrounds: 179212"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[utc-tdb]",
+            "value": 14309.304160195305,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006317746242349201",
+            "extra": "mean: 69.88460017376214 usec\nrounds: 5775"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[utc-tt]",
+            "value": 14260.963447738126,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000007125170564846897",
+            "extra": "mean: 70.12148959393105 usec\nrounds: 8793"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tdb-tai]",
+            "value": 15402.494463542664,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006401508441420661",
+            "extra": "mean: 64.9245485766592 usec\nrounds: 10046"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tdb-utc]",
+            "value": 14996.159725065443,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006643123357550613",
+            "extra": "mean: 66.68373892607602 usec\nrounds: 9369"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tdb-tdb]",
+            "value": 616776.9170679773,
+            "unit": "iter/sec",
+            "range": "stddev: 2.323290357754603e-7",
+            "extra": "mean: 1.6213317527409772 usec\nrounds: 186220"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tdb-tt]",
+            "value": 15828.466112515334,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006917180540224487",
+            "extra": "mean: 63.17731565974764 usec\nrounds: 7280"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tt-tai]",
+            "value": 16258.610999843164,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006316254067426347",
+            "extra": "mean: 61.50586910589388 usec\nrounds: 10031"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tt-utc]",
+            "value": 14905.552622684208,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000006666409323008948",
+            "extra": "mean: 67.08909258943791 usec\nrounds: 9796"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tt-tdb]",
+            "value": 15237.333652322975,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001006472007492577",
+            "extra": "mean: 65.6282800401596 usec\nrounds: 9995"
+          },
+          {
+            "name": "src/adam_core/time/tests/test_time.py::test_timestamp_rescale_benchmark[tt-tt]",
+            "value": 616862.2504169828,
+            "unit": "iter/sec",
+            "range": "stddev: 2.569006025929564e-7",
+            "extra": "mean: 1.6211074665762508 usec\nrounds: 192345"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=equatorial,-perturber=EARTH,origin=SUN,-times=1,]",
+            "value": 2625.2910790048736,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00029983912489452364",
+            "extra": "mean: 380.9101428779676 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=equatorial,-perturber=EARTH,origin=SUN,-times=10000,]",
+            "value": 515.9854503843404,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001761588897805564",
+            "extra": "mean: 1.9380391428772523 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=equatorial,-perturber=EARTH,origin=SOLAR_SYSTEM_BARYCENTER,-times=1,]",
+            "value": 3854.8059796981393,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001464502039803253",
+            "extra": "mean: 259.41642854832025 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=equatorial,-perturber=EARTH,origin=SOLAR_SYSTEM_BARYCENTER,-times=10000,]",
+            "value": 731.4986233225903,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007241840772107802",
+            "extra": "mean: 1.3670565714229659 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=equatorial,-perturber=SUN,origin=SOLAR_SYSTEM_BARYCENTER,-times=1,]",
+            "value": 3633.815246735849,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002062096963873943",
+            "extra": "mean: 275.1928571212504 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=equatorial,-perturber=SUN,origin=SOLAR_SYSTEM_BARYCENTER,-times=10000,]",
+            "value": 832.2972223888852,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000019726343595948284",
+            "extra": "mean: 1.2014938571220617 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=equatorial,-perturber=SOLAR_SYSTEM_BARYCENTER,origin=SUN,-times=1,]",
+            "value": 3666.612714962697,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000013134169660599636",
+            "extra": "mean: 272.73128572297924 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=equatorial,-perturber=SOLAR_SYSTEM_BARYCENTER,origin=SUN,-times=10000,]",
+            "value": 635.2334405616128,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000026516357649459244",
+            "extra": "mean: 1.5742244286067424 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=ecliptic,-perturber=EARTH,origin=SUN,-times=1,]",
+            "value": 3786.4342879298415,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000014737182611876583",
+            "extra": "mean: 264.100714275628 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=ecliptic,-perturber=EARTH,origin=SUN,-times=10000,]",
+            "value": 554.6365316211015,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000011668968720939046",
+            "extra": "mean: 1.8029825714458119 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=ecliptic,-perturber=EARTH,origin=SOLAR_SYSTEM_BARYCENTER,-times=1,]",
+            "value": 3790.748516230533,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000015170943851875292",
+            "extra": "mean: 263.80014282624745 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=ecliptic,-perturber=EARTH,origin=SOLAR_SYSTEM_BARYCENTER,-times=10000,]",
+            "value": 748.0993467389967,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000019335141512304645",
+            "extra": "mean: 1.3367208571415696 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=ecliptic,-perturber=SUN,origin=SOLAR_SYSTEM_BARYCENTER,-times=1,]",
+            "value": 3807.4413721534925,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000013577582350175095",
+            "extra": "mean: 262.64357143190864 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=ecliptic,-perturber=SUN,origin=SOLAR_SYSTEM_BARYCENTER,-times=10000,]",
+            "value": 793.8939124062647,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001100385268053932",
+            "extra": "mean: 1.2596141428632888 msec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=ecliptic,-perturber=SOLAR_SYSTEM_BARYCENTER,origin=SUN,-times=1,]",
+            "value": 3786.104563460414,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000015572252784939386",
+            "extra": "mean: 264.12371429224936 usec\nrounds: 7"
+          },
+          {
+            "name": "src/adam_core/utils/tests/test_benchmarks.py::test_benchmark_get_perturber_state_compute[frame=ecliptic,-perturber=SOLAR_SYSTEM_BARYCENTER,origin=SUN,-times=10000,]",
+            "value": 591.8146287685769,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00022219681113052063",
+            "extra": "mean: 1.6897182857422064 msec\nrounds: 7"
           }
         ]
       }
