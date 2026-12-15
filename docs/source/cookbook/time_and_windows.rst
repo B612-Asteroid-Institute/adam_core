@@ -38,7 +38,9 @@ Interoperability: Astropy and ET.
 
    from adam_core.time import Timestamp
 
+   # SPICE ET is TDB seconds past J2000 (MJD 51544.5 TDB).
    t_et: Timestamp = Timestamp.from_et([0.0, 86400.0], scale="tdb")
+   t_et_utc: Timestamp = Timestamp.from_et([0.0], scale="utc")
    astropy_time = t_et.to_astropy()
    round_trip: Timestamp = Timestamp.from_astropy(astropy_time)
 

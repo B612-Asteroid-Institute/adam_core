@@ -41,8 +41,8 @@
       "compatibility_data_or_external_generic": 222,
       "mixed_rust_python_gap": 97,
       "plotting_exemption_candidate": 16,
-      "python_gap_or_external_boundary": 265,
-      "rust_veneer_candidate_see_domain_audit": 150
+      "python_gap_or_external_boundary": 264,
+      "rust_veneer_candidate_see_domain_audit": 151
     },
     "plotting_exemption_candidates": 16,
     "unreviewed": 0
@@ -18182,7 +18182,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 608,
+      "line": 656,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18210,7 +18210,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 627,
+      "line": 675,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18238,7 +18238,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 589,
+      "line": 637,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18266,7 +18266,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 570,
+      "line": 618,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18294,7 +18294,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 509,
+      "line": 557,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18322,7 +18322,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 550,
+      "line": 598,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18378,7 +18378,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 693,
+      "line": 741,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18406,7 +18406,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 650,
+      "line": 698,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18434,7 +18434,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 342,
+      "line": 390,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18462,7 +18462,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 367,
+      "line": 415,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18490,7 +18490,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 350,
+      "line": 398,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18546,7 +18546,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 314,
+      "line": 362,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18574,7 +18574,7 @@
       "kind": "classmethod",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 432,
+      "line": 480,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18602,23 +18602,23 @@
       "kind": "classmethod",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 311,
+      "line": 315,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
         "plotting": false,
-        "rust_reference": false,
+        "rust_reference": true,
         "python_loop": false,
-        "numpy_reference": false,
+        "numpy_reference": true,
         "pyarrow_reference": true,
         "quivr_reference": false,
         "external_io_reference": false
       },
       "review_status": "domain_audited",
-      "implementation_class": "python_gap_or_external_boundary",
+      "implementation_class": "rust_veneer_candidate_see_domain_audit",
       "rust_entrypoint": null,
       "parity_coverage": "see_domain_audit",
-      "native_timing": "missing_or_not_applicable_see_domain_audit",
+      "native_timing": "see_domain_audit",
       "tracking_issue": "personal-cmy.37.2",
       "audit_document": "migration/public_surface/coordinates_time_observers.md"
     },
@@ -18630,7 +18630,7 @@
       "kind": "classmethod",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 269,
+      "line": 273,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18658,7 +18658,7 @@
       "kind": "classmethod",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 307,
+      "line": 311,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18686,7 +18686,7 @@
       "kind": "classmethod",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 285,
+      "line": 289,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18770,7 +18770,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 787,
+      "line": 835,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18798,7 +18798,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 393,
+      "line": 441,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18882,7 +18882,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 412,
+      "line": 460,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18938,7 +18938,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 741,
+      "line": 789,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18966,7 +18966,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 724,
+      "line": 772,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -18994,7 +18994,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 318,
+      "line": 366,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -19078,7 +19078,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 498,
+      "line": 546,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -19106,7 +19106,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 257,
+      "line": 261,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -19134,7 +19134,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 251,
+      "line": 255,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {
@@ -19162,7 +19162,7 @@
       "kind": "method",
       "domain": "time",
       "source": "src/adam_core/time/time.py",
-      "line": 711,
+      "line": 759,
       "explicit_export": null,
       "plotting_exemption_candidate": false,
       "signals": {

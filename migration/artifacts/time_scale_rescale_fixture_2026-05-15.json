@@ -2,7 +2,7 @@
   "schema": "adam_core.time_scale_rescale_fixture",
   "version": 2,
   "generated_by": "migration/scripts/generate_time_scale_fixture.py",
-  "source_contract": "Authoritative ERFA Utctai/Taiutc absolute two-part-JD conversion for UTC/TAI edges, constant TAI/TT offset, project-local TT/TDB approximation, Astropy/IERS-owned UT1 conversions, and pure arithmetic MJD_TDB to ET seconds.",
+  "source_contract": "Authoritative ERFA Utctai/Taiutc absolute two-part-JD conversion for UTC/TAI edges, constant TAI/TT offset, project-local TT/TDB approximation, Astropy/IERS-owned UT1 conversions, and frozen legacy absolute-MJD projection in tdb_et_cases.et_seconds.",
   "scales": [
     "utc",
     "tai",
