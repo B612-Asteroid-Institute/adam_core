@@ -402,9 +402,9 @@ impl AdamCoreSpiceBackend {
 
     /// Fused legacy `get_perturber_state` core: dedup rows by integer TDB
     /// epoch (first-appearance order), probe the bounded forward/reverse
-    /// state cache, run one batched SPK query for the misses using the exact
-    /// legacy ET arithmetic (`(mjd - J2000) * 86400`), convert km/km-s ->
-    /// AU/AU-day with the exact legacy divide-by-unit-vector operation order
+    /// state cache, run one batched SPK query for the misses using split TDB
+    /// epoch ET arithmetic (without absolute float-MJD projection), convert
+    /// km/km-s -> AU/AU-day with the established divide-by-unit-vector order
     /// (`x / KM_PER_AU`, `v / (KM_PER_AU / SECONDS_PER_DAY)`), fill both
     /// forward and negated reverse cache entries, and gather to input row
     /// order. Returns flat `N * 6` states.
@@ -2602,6 +2602,99 @@ mod tests {
             .unwrap();
         writer.write(&path).unwrap();
         path.display().to_string()
+    }
+
+    #[test]
+    fn exact_et_coverage_edges_round_trip_through_timearray() {
+        const TARGET: i32 = 420_042;
+        const CENTER: i32 = 0;
+        const START_ET: f64 = 757_916_991.754_568_1;
+        const END_ET: f64 = 757_976_510.962_767_2;
+        const STATE: [f64; 6] = [12_345.0, -23_456.0, 34_567.0, 0.125, -0.25, 0.5];
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("exact-et-edges.bsp");
+        let mut writer = SpkWriter::new_spk("adam-core-exact-et-edge-regression");
+        writer
+            .add_type9(Type9Segment {
+                target: TARGET,
+                center: CENTER,
+                frame_id: 1,
+                start_et: START_ET,
+                end_et: END_ET,
+                segment_id: "EXACT ET EDGE BODY".to_string(),
+                degree: 1,
+                states: [STATE, STATE].concat(),
+                epochs: vec![START_ET, END_ET],
+            })
+            .unwrap();
+        writer.write(&path).unwrap();
+
+        let mut backend = AdamCoreSpiceBackend::new();
+        backend.furnsh(path.to_str().unwrap()).unwrap();
+
+        let width = END_ET - START_ET;
+        let caller_grid = vec![
+            START_ET,
+            START_ET + width * 0.125,
+            START_ET + width * 0.25,
+            START_ET + width * 0.5,
+            START_ET + width * 0.75,
+            START_ET + width * 0.875,
+            END_ET,
+        ];
+        let stored = TimeArray::from_et(&caller_grid).unwrap();
+        let projected = et_seconds(&stored).unwrap();
+        assert_eq!(
+            projected
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            caller_grid
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>()
+        );
+
+        let states = backend
+            .spkez_batch(TARGET, CENTER, "J2000", &projected)
+            .expect("closed SPK bounds and the interior grid must be covered");
+        for state in states.chunks_exact(6) {
+            for (axis, (component, expected)) in state.iter().zip(STATE).enumerate() {
+                let tolerance = if axis < 3 { 1.0e-9 } else { 1.0e-12 };
+                assert!((component - expected).abs() < tolerance);
+            }
+        }
+
+        let outside = [
+            f64::from_bits(START_ET.to_bits() - 1),
+            f64::from_bits(END_ET.to_bits() + 1),
+        ];
+        let outside_stored = TimeArray::from_et(&outside).unwrap();
+        let outside_projected = et_seconds(&outside_stored).unwrap();
+        assert_eq!(
+            outside_projected
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            outside
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>()
+        );
+        for et in outside_projected {
+            let error = backend.spkez(TARGET, et, "J2000", CENTER).unwrap_err();
+            assert!(error.is_not_covered(), "{error}");
+        }
+
+        let wrong_target = backend
+            .spkez(TARGET + 1, caller_grid[3], "J2000", CENTER)
+            .unwrap_err();
+        assert!(wrong_target.is_not_covered(), "{wrong_target}");
+        let wrong_center = backend
+            .spkez(TARGET, caller_grid[3], "J2000", CENTER + 1)
+            .unwrap_err();
+        assert!(wrong_center.is_not_covered(), "{wrong_center}");
     }
 
     #[test]

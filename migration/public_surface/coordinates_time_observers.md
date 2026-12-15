@@ -46,7 +46,7 @@ those rows.
 | origin enums/constants/columns and static gravitational parameters | static data or data veneer | exact constant/schema tests |
 | origin conversion, `mu`, and barycenter gravitational sums | one crossing / thin scalar veneer over Rust-owned constants | origin parity tests |
 | Timestamp columns, projections, keys/signatures, ordering/link construction | data/control veneer | timestamp/table tests |
-| MJD/ISO constructors and renderers, arithmetic, rounding, equality, reductions, unique, and ordinary TAI/TT/UTC/TDB rescaling | one crossing into Rust integer-time/leap-second kernels; null/table wrapping stays Python | frozen fixtures, leap seconds, half-even rounding, fuzz tests, native timing |
+| MJD/JD/ET/ISO constructors and renderers, arithmetic, rounding, equality, reductions, unique, and ordinary TAI/TT/UTC/TDB rescaling | one crossing into Rust integer-time/leap-second kernels; null/table wrapping stays Python | frozen fixtures, leap seconds, half-even rounding, fuzz tests, native timing |
 | observing-night calculation and geographic timezone lookup | one crossing; Rust owns timezone polygons and DST-compatible IANA resolution | timezone/DST/clean-room tests |
 | `rescale_astropy`, Astropy object conversion, and UT1/IERS | explicit lazy `adam_core[astropy]` provider boundary | optional-layering and provider tests |
 | `Timestamp.link` | generic quivr linkage after Rust-backed coercion/rounding | linkage tests |
