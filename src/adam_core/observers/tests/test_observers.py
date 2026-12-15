@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -285,6 +286,596 @@ def test_mpc_observatory_code() -> None:
 
         # Distance should be small (Earth radius is about 4.2e-5 AU)
         assert 1e-6 < earth_distance < 1e-4
+
+
+def test_signed_numeric_naif_observer_and_typed_label(tmp_path: Path) -> None:
+    """Signed NAIF text and the typed API share one Rust state path."""
+    from adam_core.spice import write_spk_type9
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60000.0, 60000.25, 60000.5], scale="tdb")
+    epochs = times.et().to_numpy(zero_copy_only=False)
+    states = np.column_stack(
+        [
+            np.linspace(1.0e7, 1.1e7, len(times)),
+            np.linspace(2.0e7, 2.1e7, len(times)),
+            np.linspace(3.0e7, 3.1e7, len(times)),
+            np.full(len(times), 1.0),
+            np.full(len(times), 2.0),
+            np.full(len(times), 3.0),
+        ]
+    )
+    kernel = tmp_path / "numeric-observer.bsp"
+    write_spk_type9(
+        kernel,
+        target=-95,
+        center=10,
+        frame="J2000",
+        segment_id="NUMERIC_OBSERVER",
+        degree=1,
+        states=states,
+        epochs_et=epochs,
+    )
+    register_spice_kernel(str(kernel))
+    try:
+        numeric = Observers.from_code("-95", times)
+        typed = Observers.from_naif_code(-95, times, code="TESS")
+        assert numeric.code.to_pylist() == ["-95"] * len(times)
+        assert typed.code.to_pylist() == ["TESS"] * len(times)
+        np.testing.assert_array_equal(
+            numeric.coordinates.values, typed.coordinates.values
+        )
+        with pytest.raises(ValueError, match="signed 32-bit"):
+            Observers.from_naif_code(2**31, times)
+        with pytest.raises(ValueError, match="signed 32-bit"):
+            Observers.from_code("2147483648", times)
+    finally:
+        unregister_spice_kernel(str(kernel))
+
+
+@pytest.mark.parametrize(
+    ("naif_id", "origin_code"),
+    [
+        (399, OriginCodes.EARTH),
+        (301, OriginCodes.MOON),
+        (499, OriginCodes.MARS),
+    ],
+)
+def test_typed_naif_id_bypasses_mpc_decimal_precedence(
+    naif_id: int, origin_code: OriginCodes, tmp_path: Path
+) -> None:
+    """Typed body IDs never become same-looking three-digit MPC sites."""
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60000.0, 60000.25], scale="tdb")
+    assert str(naif_id) in OBSERVATORY_CODES
+
+    # The default DE440 set exposes Earth and Moon but not the Mars centre 499.
+    # Add a J2000 direct segment so typed 499 can still be compared with the
+    # independent, established OriginCodes.MARS path.
+    extra_kernel = None
+    if naif_id == OriginCodes.MARS.value:
+        extra_kernel = tmp_path / "mars-499.bsp"
+        _write_observer_route_kernel(
+            extra_kernel,
+            times,
+            target=naif_id,
+            center=10,
+            frame="J2000",
+            position_km=2.5e8,
+        )
+        register_spice_kernel(str(extra_kernel))
+
+    try:
+        # F2 regression: from_naif_code must not stringify through from_codes.
+        with patch.object(
+            Observers,
+            "from_codes",
+            side_effect=AssertionError("typed NAIF identity entered the MPC text path"),
+        ):
+            typed = Observers.from_naif_code(naif_id, times, code=f"BODY {naif_id}")
+
+        expected = Observers.from_code(origin_code, times)
+        np.testing.assert_allclose(
+            typed.coordinates.values,
+            expected.coordinates.values,
+            rtol=1e-14,
+            atol=1e-14,
+        )
+        assert typed.code.to_pylist() == [f"BODY {naif_id}"] * len(times)
+
+        mpc_site = Observers.from_code(str(naif_id), times)
+        assert not np.allclose(
+            typed.coordinates.values[:, :3],
+            mpc_site.coordinates.values[:, :3],
+            rtol=0.0,
+            atol=1e-8,
+        )
+    finally:
+        if extra_kernel is not None:
+            unregister_spice_kernel(str(extra_kernel))
+
+
+def _write_observer_route_kernel(
+    path: Path,
+    times: Timestamp,
+    *,
+    target: int,
+    center: int,
+    frame: str,
+    position_km: float,
+) -> None:
+    from adam_core.spice import write_spk_type9
+
+    epochs = times.et().to_numpy(zero_copy_only=False)
+    states = np.zeros((len(times), 6), dtype=np.float64)
+    states[:, 0] = position_km
+    write_spk_type9(
+        path,
+        target=target,
+        center=center,
+        frame=frame,
+        segment_id=f"ROUTE_{target}_{center}_{frame}",
+        degree=1,
+        states=states,
+        epochs_et=epochs,
+    )
+
+
+def _rotate_j2000_to_eclipj2000_independent(states: np.ndarray) -> np.ndarray:
+    """Rotate states using the independently specified IAU J2000 obliquity."""
+    epsilon = np.radians(84_381.448 / 3_600.0)
+    sine, cosine = np.sin(epsilon), np.cos(epsilon)
+    rotated = np.array(states, dtype=np.float64, copy=True)
+    for offset in (0, 3):
+        y = states[:, offset + 1]
+        z = states[:, offset + 2]
+        rotated[:, offset + 1] = cosine * y + sine * z
+        rotated[:, offset + 2] = -sine * y + cosine * z
+    return rotated
+
+
+def _patch_spk_summary_i32(
+    path: Path, value: int, *, index: int = 0, offset_in_summary: int
+) -> None:
+    """Patch one frozen DAF summary integer in a synthetic test fixture."""
+    import struct
+
+    offset = 1024 + 24 + index * 40 + offset_in_summary
+    with path.open("r+b") as file:
+        file.seek(offset)
+        file.write(struct.pack("<i", value))
+        file.flush()
+
+
+def _write_frame_fixture(
+    path: Path,
+    times: Timestamp,
+    *,
+    target: int,
+    center: int,
+    frame: str,
+    data_type: int,
+    base_j2000_km: tuple[float, float, float],
+    velocity_j2000_km_s: tuple[float, float, float],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Write fixed linear Type-9/13 states and return independent references."""
+    from adam_core.spice import write_spk_type9
+
+    epochs = times.et().to_numpy(zero_copy_only=False)
+    delta = epochs - epochs[0]
+    j2000 = np.column_stack(
+        [
+            base_j2000_km[0] + velocity_j2000_km_s[0] * delta,
+            base_j2000_km[1] + velocity_j2000_km_s[1] * delta,
+            base_j2000_km[2] + velocity_j2000_km_s[2] * delta,
+            np.full(len(times), velocity_j2000_km_s[0]),
+            np.full(len(times), velocity_j2000_km_s[1]),
+            np.full(len(times), velocity_j2000_km_s[2]),
+        ]
+    )
+    native = (
+        j2000 if frame == "J2000" else _rotate_j2000_to_eclipj2000_independent(j2000)
+    )
+    write_spk_type9(
+        path,
+        target=target,
+        center=center,
+        frame=frame,
+        segment_id=f"FROZEN_{target}_{center}_{frame}_TYPE_{data_type}",
+        degree=1,
+        states=native,
+        epochs_et=epochs,
+    )
+    if data_type == 13:
+        # Type 9 and 13 discrete-state layouts share states, epochs and the
+        # trailing window-size-minus-one word. This is the same frozen fixture
+        # conversion used by the published SpiceKit 0.3.0 regression.
+        _patch_spk_summary_i32(path, 13, offset_in_summary=28)
+    else:
+        assert data_type == 9
+    return j2000, native, epochs
+
+
+# Frozen before this candidate from the supplied public DE440/CSPICE science
+# packet: Sun relative to SSB in ECLIPJ2000, km and km/s, at MJD UTC
+# 60600.25, 60600.75, 60601.25, and 60601.75.
+_FROZEN_DE440_SUN_SSB_ECLIP_KM_S = np.array(
+    [
+        [
+            -936286.612231427,
+            -688022.8281837297,
+            28106.921118678758,
+            0.011694237998881127,
+            -0.007801257125117615,
+            -0.00017645837712472034,
+        ],
+        [
+            -935781.315401622,
+            -688359.6700688608,
+            28099.29427396122,
+            0.011699135415363224,
+            -0.007793272505011444,
+            -0.00017663648755125282,
+        ],
+        [
+            -935275.8067886983,
+            -688696.1667459817,
+            28091.65970882488,
+            0.011704042746327616,
+            -0.007785275230253873,
+            -0.00017681580134384575,
+        ],
+        [
+            -934770.0859677825,
+            -689032.3176629419,
+            28084.017371615686,
+            0.011708959832928816,
+            -0.007777265048506696,
+            -0.00017699630322094142,
+        ],
+    ]
+)
+
+
+def _assert_core_state_matches_km(
+    actual_au_day: np.ndarray,
+    expected_km_s: np.ndarray,
+    *,
+    position_atol_km: float = 5e-6,
+    velocity_atol_km_s: float = 5e-10,
+) -> None:
+    km_per_au = 149_597_870.700
+    actual = np.array(actual_au_day, copy=True)
+    actual[:, :3] *= km_per_au
+    actual[:, 3:] *= km_per_au / 86_400.0
+    np.testing.assert_allclose(
+        actual[:, :3], expected_km_s[:, :3], rtol=0.0, atol=position_atol_km
+    )
+    np.testing.assert_allclose(
+        actual[:, 3:], expected_km_s[:, 3:], rtol=0.0, atol=velocity_atol_km_s
+    )
+
+
+@pytest.mark.parametrize("data_type", [9, 13])
+@pytest.mark.parametrize("frame", ["J2000", "ECLIPJ2000"])
+def test_public_observer_paths_compose_type9_and_type13_frames(
+    tmp_path: Path, data_type: int, frame: str
+) -> None:
+    """Typed, numeric, batch, and Core-bound aliases return requested frame."""
+    from adam_core.spice import spk_coverage
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60000.0, 60000.25, 60000.5], scale="tdb")
+    kernel = tmp_path / f"public-{data_type}-{frame}.bsp"
+    alias = tmp_path / f"public-{data_type}-{frame}.tk"
+    j2000, native, epochs = _write_frame_fixture(
+        kernel,
+        times,
+        target=-95,
+        center=10,
+        frame=frame,
+        data_type=data_type,
+        base_j2000_km=(12_345.25, -23_456.5, 34_567.75),
+        velocity_j2000_km_s=(1.25, -2.5, 3.75),
+    )
+    expected_eclip = _rotate_j2000_to_eclipj2000_independent(j2000)
+    alias.write_text(
+        "\\begindata\n"
+        "  NAIF_BODY_NAME += ( 'CORE FRAME TEST' )\n"
+        "  NAIF_BODY_CODE += ( -95 )\n"
+        "\\begintext\n"
+    )
+
+    assert spk_coverage(kernel, -95) == [(float(epochs[0]), float(epochs[-1]))]
+    assert spk_coverage(kernel, -170) == []
+    register_spice_kernel(str(kernel))
+    register_spice_kernel(str(alias))
+    try:
+        with patch(
+            "adam_core.utils.spice.get_spice_body_state",
+            side_effect=AssertionError("legacy state fallback was called"),
+        ):
+            numeric = Observers.from_code("-95", times)
+            typed = Observers.from_naif_code(-95, times, code="TESS")
+            named = Observers.from_code("CORE FRAME TEST", times)
+            batch = Observers.from_codes(["-95", "CORE FRAME TEST", "-95"], times)
+        for observers in (numeric, typed, named, batch):
+            _assert_core_state_matches_km(observers.coordinates.values, expected_eclip)
+        assert numeric.code.to_pylist() == ["-95"] * 3
+        assert typed.code.to_pylist() == ["TESS"] * 3
+        assert named.code.to_pylist() == ["CORE FRAME TEST"] * 3
+        assert batch.code.to_pylist() == ["-95", "CORE FRAME TEST", "-95"]
+
+        # Requested ECLIPJ2000 output must equal the native payload only for an
+        # ECLIPJ2000 segment; the J2000 segment is independently rotated.
+        if frame == "ECLIPJ2000":
+            np.testing.assert_allclose(native, expected_eclip, rtol=0.0, atol=1e-12)
+        outside = Timestamp.from_mjd([59999.0], scale="tdb")
+        with pytest.raises(RuntimeError, match="do not cover"):
+            Observers.from_naif_code(-95, outside)
+    finally:
+        unregister_spice_kernel(str(alias))
+        unregister_spice_kernel(str(kernel))
+
+
+@pytest.mark.parametrize("data_type", [9, 13])
+@pytest.mark.parametrize("frame", ["J2000", "ECLIPJ2000"])
+def test_ssb_segment_composes_with_frozen_real_sun_chain(
+    tmp_path: Path, data_type: int, frame: str
+) -> None:
+    """A TESS-shaped SSB segment composes with pinned DE440 Sun states."""
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60600.25, 60600.75, 60601.25, 60601.75], scale="utc")
+    kernel = tmp_path / f"ssb-sun-{data_type}-{frame}.bsp"
+    j2000, _native, _epochs = _write_frame_fixture(
+        kernel,
+        times,
+        target=-95,
+        center=0,
+        frame=frame,
+        data_type=data_type,
+        base_j2000_km=(89_878_000.0, 116_700_000.0, 4_000_000.0),
+        velocity_j2000_km_s=(-0.21, 0.54, -0.07),
+    )
+    target_eclip = _rotate_j2000_to_eclipj2000_independent(j2000)
+    expected_sun_relative = target_eclip - _FROZEN_DE440_SUN_SSB_ECLIP_KM_S
+
+    register_spice_kernel(str(kernel))
+    try:
+        observers = Observers.from_naif_code(-95, times, code="TESS")
+        assert observers.code.to_pylist() == ["TESS"] * 4
+        assert len(observers) == len(times) == 4
+        _assert_core_state_matches_km(
+            observers.coordinates.values,
+            expected_sun_relative,
+            position_atol_km=5.0,
+            velocity_atol_km_s=5e-6,
+        )
+    finally:
+        unregister_spice_kernel(str(kernel))
+
+
+def test_mixed_frame_route_composes_position_and_velocity(tmp_path: Path) -> None:
+    """Selected ECLIPJ2000 child and J2000 parent compose in output frame."""
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60001.0, 60001.25, 60001.5], scale="tdb")
+    parent = tmp_path / "mixed-parent-j2000.bsp"
+    child = tmp_path / "mixed-child-ecliptic.bsp"
+    parent_j2000, _, _ = _write_frame_fixture(
+        parent,
+        times,
+        target=42,
+        center=10,
+        frame="J2000",
+        data_type=13,
+        base_j2000_km=(101_000.0, 202_000.0, -303_000.0),
+        velocity_j2000_km_s=(-4.0, 5.0, -6.0),
+    )
+    child_j2000, _, _ = _write_frame_fixture(
+        child,
+        times,
+        target=-95,
+        center=42,
+        frame="ECLIPJ2000",
+        data_type=9,
+        base_j2000_km=(7_000.0, -8_000.0, 9_000.0),
+        velocity_j2000_km_s=(0.75, -1.25, 1.5),
+    )
+    expected = _rotate_j2000_to_eclipj2000_independent(child_j2000 + parent_j2000)
+    register_spice_kernel(str(parent))
+    register_spice_kernel(str(child))
+    try:
+        observers = Observers.from_naif_code(-95, times)
+        _assert_core_state_matches_km(observers.coordinates.values, expected)
+    finally:
+        unregister_spice_kernel(str(child))
+        unregister_spice_kernel(str(parent))
+
+
+def test_selected_priority_path_aliases_and_unload_remain_correct(
+    tmp_path: Path,
+) -> None:
+    """Aliases stay one identity; unload exposes a frame-correct lower file."""
+    from adam_core.utils.spice import (
+        list_registered_kernels,
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60002.0, 60002.25], scale="tdb")
+    lower = tmp_path / "lower-priority-ecliptic.bsp"
+    higher = tmp_path / "higher-priority-j2000.bsp"
+    lower_j2000, _, _ = _write_frame_fixture(
+        lower,
+        times,
+        target=-95,
+        center=10,
+        frame="ECLIPJ2000",
+        data_type=9,
+        base_j2000_km=(10_000.0, 20_000.0, -30_000.0),
+        velocity_j2000_km_s=(1.0, 2.0, -3.0),
+    )
+    higher_j2000, _, _ = _write_frame_fixture(
+        higher,
+        times,
+        target=-95,
+        center=10,
+        frame="J2000",
+        data_type=9,
+        base_j2000_km=(40_000.0, -50_000.0, 60_000.0),
+        velocity_j2000_km_s=(4.0, -5.0, 6.0),
+    )
+    double_slash = f"{tmp_path}//higher-priority-j2000.bsp"
+    dot_alias = f"{tmp_path}/./higher-priority-j2000.bsp"
+    register_spice_kernel(str(lower))
+    register_spice_kernel(str(higher))
+    register_spice_kernel(double_slash)
+    register_spice_kernel(dot_alias)
+    try:
+        registered = list_registered_kernels()
+        assert str(higher) in registered
+        assert double_slash not in registered
+        assert dot_alias not in registered
+        selected = Observers.from_naif_code(-95, times, code="SELECTED")
+        _assert_core_state_matches_km(
+            selected.coordinates.values,
+            _rotate_j2000_to_eclipj2000_independent(higher_j2000),
+        )
+
+        unregister_spice_kernel(dot_alias)
+        assert str(higher) not in list_registered_kernels()
+        exposed = Observers.from_naif_code(-95, times, code="EXPOSED")
+        _assert_core_state_matches_km(
+            exposed.coordinates.values,
+            _rotate_j2000_to_eclipj2000_independent(lower_j2000),
+        )
+        assert exposed.code.to_pylist() == ["EXPOSED"] * 2
+    finally:
+        unregister_spice_kernel(dot_alias)
+        unregister_spice_kernel(double_slash)
+        unregister_spice_kernel(str(higher))
+        unregister_spice_kernel(str(lower))
+
+
+def test_selected_unsupported_frame_fails_without_masking_discarded_suffix(
+    tmp_path: Path,
+) -> None:
+    """Unsupported selected conversion fails; an unused suffix is irrelevant."""
+    from adam_core.utils.spice import (
+        register_spice_kernel,
+        setup_SPICE,
+        unregister_spice_kernel,
+    )
+
+    setup_SPICE()
+    times = Timestamp.from_mjd([60003.0, 60003.25], scale="tdb")
+    child = tmp_path / "supported-child.bsp"
+    discarded = tmp_path / "discarded-unsupported-suffix.bsp"
+    child_j2000, _, _ = _write_frame_fixture(
+        child,
+        times,
+        target=-95,
+        center=10,
+        frame="ECLIPJ2000",
+        data_type=9,
+        base_j2000_km=(7_000.0, 8_000.0, 9_000.0),
+        velocity_j2000_km_s=(0.7, 0.8, 0.9),
+    )
+    _write_frame_fixture(
+        discarded,
+        times,
+        target=10,
+        center=0,
+        frame="J2000",
+        data_type=9,
+        base_j2000_km=(100_000.0, 200_000.0, 300_000.0),
+        velocity_j2000_km_s=(1.0, 2.0, 3.0),
+    )
+    _patch_spk_summary_i32(discarded, 999, offset_in_summary=24)
+    register_spice_kernel(str(child))
+    register_spice_kernel(str(discarded))
+    try:
+        direct = Observers.from_naif_code(-95, times)
+        _assert_core_state_matches_km(
+            direct.coordinates.values,
+            _rotate_j2000_to_eclipj2000_independent(child_j2000),
+        )
+    finally:
+        unregister_spice_kernel(str(discarded))
+        unregister_spice_kernel(str(child))
+
+    selected_child = tmp_path / "selected-child.bsp"
+    selected_parent = tmp_path / "selected-unsupported-parent.bsp"
+    _write_frame_fixture(
+        selected_child,
+        times,
+        target=-96,
+        center=42,
+        frame="ECLIPJ2000",
+        data_type=9,
+        base_j2000_km=(1_000.0, 2_000.0, 3_000.0),
+        velocity_j2000_km_s=(0.1, 0.2, 0.3),
+    )
+    _write_frame_fixture(
+        selected_parent,
+        times,
+        target=42,
+        center=10,
+        frame="J2000",
+        data_type=13,
+        base_j2000_km=(4_000.0, 5_000.0, 6_000.0),
+        velocity_j2000_km_s=(0.4, 0.5, 0.6),
+    )
+    _patch_spk_summary_i32(selected_parent, 999, offset_in_summary=24)
+    register_spice_kernel(str(selected_child))
+    register_spice_kernel(str(selected_parent))
+    try:
+        with pytest.raises(RuntimeError, match="unsupported SPK reference frame 999"):
+            Observers.from_naif_code(-96, times)
+    finally:
+        unregister_spice_kernel(str(selected_parent))
+        unregister_spice_kernel(str(selected_child))
+
+
+def test_typed_naif_empty_and_validation_contracts() -> None:
+    empty = Observers.from_naif_code(-95, Timestamp.empty(), code="TESS")
+    assert len(empty) == 0
+    with pytest.raises(ValueError, match="must be an integer"):
+        Observers.from_naif_code(True, Timestamp.empty())
+    with pytest.raises(ValueError, match="non-empty"):
+        Observers.from_naif_code(-95, Timestamp.empty(), code="")
+    with pytest.raises(ValueError, match="signed 32-bit"):
+        Observers.from_naif_code(2**31, Timestamp.empty())
 
 
 def test_invalid_code() -> None:

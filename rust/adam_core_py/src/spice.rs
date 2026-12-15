@@ -33,7 +33,8 @@ fn spice_err_to_py(err: SpiceBackendError) -> PyErr {
 fn observer_states_err_to_py(err: SpiceBackendError) -> PyErr {
     match err {
         SpiceBackendError::InvalidObserverSite { message, .. }
-            if message.contains("is not a valid MPC observatory code") =>
+            if message.contains("is not a valid MPC observatory code")
+                || message.contains("numeric NAIF observer ID") =>
         {
             PyValueError::new_err(message)
         }
@@ -424,6 +425,38 @@ impl PyAdamCoreSpiceBackend {
             OriginId::from_code("SUN"),
         )?
         .to_pyarrow(py)
+    }
+
+    /// Internal Arrow crossing for ``Observers.from_naif_code``. The body ID
+    /// remains an integer through SpiceKit's frame-aware Rust state lookup;
+    /// labels are applied only by the Python table veneer after this returns.
+    fn _observer_states_from_naif_id_arrow<'py>(
+        &self,
+        py: Python<'py>,
+        batch: &Bound<'py, PyAny>,
+        time_scale: &str,
+        body_id: i32,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let record_batch = RecordBatch::from_pyarrow_bound(batch)
+            .map_err(|err| PyValueError::new_err(format!("invalid pyarrow RecordBatch: {err}")))?;
+        let (days, nanos) = read_days_nanos(&record_batch)?;
+        let scale =
+            TimeScale::parse(time_scale).map_err(|err| PyValueError::new_err(err.to_string()))?;
+        let times = TimeArray::from_parts(scale, days, nanos)
+            .map_err(|err| PyValueError::new_err(format!("invalid times: {err}")))?;
+        let coordinates = self
+            .read()?
+            .observer_states_from_naif_id(
+                body_id,
+                &times,
+                DataFrame::Ecliptic,
+                &OriginId::from_code("SUN"),
+            )
+            .map_err(observer_states_err_to_py)?;
+        coordinates
+            .into_nested_record_batch()
+            .map_err(|err| PyValueError::new_err(err.to_string()))?
+            .to_pyarrow(py)
     }
 
     /// Benchmark the underlying observers implementation directly in Rust.
@@ -867,6 +900,32 @@ impl NaifSpk {
     fn new(path: &str) -> PyResult<Self> {
         let inner = SpkFile::open(path).map_err(spk_err_to_py)?;
         Ok(NaifSpk { inner })
+    }
+
+    fn coverage(&self, target: i32) -> Vec<(f64, f64)> {
+        let mut intervals = self
+            .inner
+            .segments()
+            .iter()
+            .filter(|segment| segment.target == target)
+            .map(|segment| (segment.start_et, segment.end_et))
+            .collect::<Vec<_>>();
+        intervals.sort_by(|left, right| {
+            left.0
+                .total_cmp(&right.0)
+                .then_with(|| left.1.total_cmp(&right.1))
+        });
+
+        let mut merged: Vec<(f64, f64)> = Vec::with_capacity(intervals.len());
+        for (start, end) in intervals {
+            match merged.last_mut() {
+                Some((_, merged_end)) if start <= *merged_end => {
+                    *merged_end = merged_end.max(end);
+                }
+                _ => merged.push((start, end)),
+            }
+        }
+        merged
     }
 
     fn state(&self, target: i32, center: i32, et: f64) -> PyResult<(f64, f64, f64, f64, f64, f64)> {

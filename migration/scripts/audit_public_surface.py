@@ -189,6 +189,10 @@ _DOMAIN_AUDITS: dict[str, tuple[str, str]] = {
         "migration/public_surface/io_queries_utilities.md",
         "personal-cmy.37.4",
     ),
+    "spice": (
+        "migration/public_surface/coordinates_time_observers.md",
+        "personal-cmy.37.2",
+    ),
     "time": (
         "migration/public_surface/coordinates_time_observers.md",
         "personal-cmy.37.2",

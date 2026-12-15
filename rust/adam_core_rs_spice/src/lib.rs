@@ -10,7 +10,7 @@ pub mod spk_product;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, RwLock, TryLockError};
 
 use adam_core_rs_coords::types::{
@@ -124,18 +124,21 @@ pub enum GlobalKernelInitializationError {
 }
 
 enum Kernel {
-    /// An SPK or a binary PCK. Its reader lives in the backend's pool.
-    Binary { path: String },
+    /// An SPK reader lives in the backend's pool; this registry owns only the
+    /// matching component-path identity and lifecycle entry.
+    Spk { path: PathBuf },
+    /// A binary PCK reader lives in the backend's pool.
+    Pck { path: PathBuf },
     Text {
-        path: String,
+        path: PathBuf,
         content: TextKernelContent,
     },
 }
 
 impl Kernel {
-    fn path(&self) -> &str {
+    fn path(&self) -> &Path {
         match self {
-            Kernel::Binary { path } | Kernel::Text { path, .. } => path,
+            Kernel::Spk { path, .. } | Kernel::Pck { path } | Kernel::Text { path, .. } => path,
         }
     }
 }
@@ -244,7 +247,7 @@ fn all_kernel_paths_registered<P: AsRef<Path>>(
 ) -> bool {
     paths
         .iter()
-        .all(|path| backend.is_registered(&path.as_ref().display().to_string()))
+        .all(|path| backend.is_path_registered(path.as_ref()))
 }
 
 /// Initialize exact paths in the process-global backend without blocking an
@@ -609,17 +612,25 @@ impl AdamCoreSpiceBackend {
             let epochs: Vec<Epoch> = rows.iter().map(|&row| times.epochs[row]).collect();
             let group_times = TimeArray::new(times.scale, epochs)?;
             let coordinates = if let Some(site) = self.obscodes.get(code.as_str()) {
+                // MPC observatory codes deliberately win over numeric NAIF text.
+                // For example, "007" is an observatory code, not body 7.
                 self.ground_observer_state(site, &group_times, frame, origin)?
             } else {
-                let body_id = self.bodn2c(code).map_err(|_| {
-                    SpiceBackendError::InvalidObserverSite {
-                        code: code.clone(),
-                        message: format!(
-                            "{code} is not a valid MPC observatory code and was not found in SPICE kernels."
-                        ),
-                    }
-                })?;
-                self.state_batch(&OriginId::Naif(body_id), origin, frame, &group_times)?
+                let body_id = match parse_numeric_observer_id(code)? {
+                    Some(body_id) => body_id,
+                    None => self.bodn2c(code).map_err(|_| {
+                        SpiceBackendError::InvalidObserverSite {
+                            code: code.clone(),
+                            message: format!(
+                                "{code} is not a valid MPC observatory code and was not found in SPICE kernels."
+                            ),
+                        }
+                    })?,
+                };
+                // The shared typed-NAIF path asks SpiceKit 0.3 to compose the
+                // selected route into the requested output frame, after this
+                // string API has applied MPC/name precedence.
+                self.observer_states_from_naif_id(body_id, &group_times, frame, origin)?
             };
             let values = coordinates.values.cartesian().ok_or_else(|| {
                 SpiceBackendError::NotCovered(
@@ -633,17 +644,41 @@ impl AdamCoreSpiceBackend {
         Ok(out)
     }
 
+    /// Resolve one explicit integer NAIF observer without text/MPC lookup.
+    ///
+    /// This is the shared checked state path for the typed Python API and for
+    /// string codes only after their separate MPC/name precedence has resolved
+    /// an integer. Caller-facing labels are intentionally outside this method.
+    pub fn observer_states_from_naif_id(
+        &self,
+        body_id: i32,
+        times: &TimeArray,
+        frame: Frame,
+        origin: &OriginId,
+    ) -> Result<CoordinateBatch, SpiceBackendError> {
+        self.state_batch(&OriginId::Naif(body_id), origin, frame, times)
+    }
+
     /// Paths of every kernel currently loaded, in load order. The `kernels`
     /// Vec is the registry: `furnsh` is idempotent by path and `unload`
     /// removes by path, so this is the single source of truth for "what is
     /// loaded" (superseding the former Python-side registered-kernels set).
     pub fn registered_kernels(&self) -> Vec<String> {
-        self.kernels.iter().map(|k| k.path().to_string()).collect()
+        self.kernels
+            .iter()
+            .map(|kernel| kernel.path().display().to_string())
+            .collect()
     }
 
-    /// Whether `path` is currently loaded.
+    fn is_path_registered(&self, path: &Path) -> bool {
+        self.kernels.iter().any(|kernel| kernel.path() == path)
+    }
+
+    /// Whether `path` is currently loaded. Component-equivalent spellings
+    /// (for example repeated separators or `.`) have the same identity as the
+    /// Rust kernel pool; symlinks remain distinct paths.
     pub fn is_registered(&self, path: &str) -> bool {
-        self.kernels.iter().any(|k| k.path() == path)
+        self.is_path_registered(Path::new(path))
     }
 
     /// Unload every kernel and clear all custom name bindings. Used for test
@@ -905,16 +940,29 @@ impl AdamCoreSpiceBackend {
     pub fn furnsh<P: AsRef<Path>>(&mut self, path: P) -> Result<(), SpiceBackendError> {
         let path = path.as_ref();
         let path_s = path.display().to_string();
-        if self.kernels.iter().any(|k| k.path() == path_s) {
+        if self.is_path_registered(path) {
             return Ok(());
         }
 
         match peek_daf_idword(path)? {
-            Some(idword) if idword.starts_with(b"DAF/SPK") || idword.starts_with(b"DAF/PCK") => {
+            Some(idword) if idword.starts_with(b"DAF/SPK") => {
+                // KernelPool owns parsing, route selection, frame composition,
+                // and the loaded reader. Register the component-equivalent path
+                // only after furnish succeeds so both lifetimes stay atomic.
                 self.pool
                     .furnish(path)
                     .map_err(|source| furnish_error(path_s.clone(), source))?;
-                self.kernels.push(Kernel::Binary { path: path_s });
+                self.kernels.push(Kernel::Spk {
+                    path: path.to_path_buf(),
+                });
+            }
+            Some(idword) if idword.starts_with(b"DAF/PCK") => {
+                self.pool
+                    .furnish(path)
+                    .map_err(|source| furnish_error(path_s.clone(), source))?;
+                self.kernels.push(Kernel::Pck {
+                    path: path.to_path_buf(),
+                });
             }
             _ => {
                 let content =
@@ -927,7 +975,7 @@ impl AdamCoreSpiceBackend {
                 }
                 let has_bindings = !content.bindings.is_empty();
                 self.kernels.push(Kernel::Text {
-                    path: path_s,
+                    path: path.to_path_buf(),
                     content,
                 });
                 if has_bindings {
@@ -939,14 +987,14 @@ impl AdamCoreSpiceBackend {
     }
 
     pub fn unload<P: AsRef<Path>>(&mut self, path: P) {
-        let path_s = path.as_ref().display().to_string();
-        self.pool.unload(path.as_ref());
+        let path = path.as_ref();
+        self.pool.unload(path);
         let mut had_text = false;
-        self.kernels.retain(|k| {
-            if k.path() != path_s {
+        self.kernels.retain(|kernel| {
+            if kernel.path() != path {
                 return true;
             }
-            had_text |= matches!(k, Kernel::Text { .. });
+            had_text |= matches!(kernel, Kernel::Text { .. });
             false
         });
         if had_text {
@@ -1795,6 +1843,24 @@ fn slice_to_mat6(values: &[f64]) -> [[f64; 6]; 6] {
     m
 }
 
+fn parse_numeric_observer_id(code: &str) -> Result<Option<i32>, SpiceBackendError> {
+    let bytes = code.as_bytes();
+    let digits = match bytes {
+        [b'+' | b'-', digits @ ..] if !digits.is_empty() => digits,
+        digits if !digits.is_empty() => digits,
+        _ => return Ok(None),
+    };
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return Ok(None);
+    }
+    code.parse::<i32>()
+        .map(Some)
+        .map_err(|_| SpiceBackendError::InvalidObserverSite {
+            code: code.to_string(),
+            message: "numeric NAIF observer ID must fit in a signed 32-bit integer".to_string(),
+        })
+}
+
 fn normalize_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut prev_space = true;
@@ -1995,13 +2061,26 @@ fn add_state(state: &mut [f64; 6], delta: &[f64; 6]) {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
     use std::sync::Mutex;
 
     use adam_core_rs_coords::types::{CoordinateValues, Epoch};
     use tempfile::{tempdir, NamedTempFile};
 
     use super::*;
+
+    #[test]
+    fn numeric_observer_ids_are_strict_and_checked() {
+        assert_eq!(parse_numeric_observer_id("-95").unwrap(), Some(-95));
+        assert_eq!(parse_numeric_observer_id("+95").unwrap(), Some(95));
+        assert_eq!(parse_numeric_observer_id("007").unwrap(), Some(7));
+        assert_eq!(parse_numeric_observer_id("TESS").unwrap(), None);
+        assert_eq!(parse_numeric_observer_id("- 95").unwrap(), None);
+        assert!(matches!(
+            parse_numeric_observer_id("2147483648"),
+            Err(SpiceBackendError::InvalidObserverSite { .. })
+        ));
+    }
 
     #[test]
     fn resolve_chunked_stays_serial_when_nested_and_chunks_top_level_calls() {
@@ -2602,6 +2681,359 @@ mod tests {
             .unwrap();
         writer.write(&path).unwrap();
         path.display().to_string()
+    }
+
+    fn rotate_j2000_to_eclipj2000_independent(state: [f64; 6]) -> [f64; 6] {
+        // Independently specified IAU J2000 mean obliquity, rather than the
+        // SpiceKit rotation helper under test.
+        let epsilon = (84_381.448_f64 / 3_600.0).to_radians();
+        let (s, c) = epsilon.sin_cos();
+        [
+            state[0],
+            c * state[1] + s * state[2],
+            -s * state[1] + c * state[2],
+            state[3],
+            c * state[4] + s * state[5],
+            -s * state[4] + c * state[5],
+        ]
+    }
+
+    fn linear_state(base: [f64; 3], velocity: [f64; 3], et: f64) -> [f64; 6] {
+        [
+            base[0] + velocity[0] * et,
+            base[1] + velocity[1] * et,
+            base[2] + velocity[2] * et,
+            velocity[0],
+            velocity[1],
+            velocity[2],
+        ]
+    }
+
+    fn native_state(frame_id: i32, j2000: [f64; 6]) -> [f64; 6] {
+        match frame_id {
+            1 | 999 => j2000,
+            17 => rotate_j2000_to_eclipj2000_independent(j2000),
+            _ => panic!("test helper does not know frame {frame_id}"),
+        }
+    }
+
+    fn patch_summary_i32(path: &Path, index: usize, offset_in_summary: u64, value: i32) {
+        const SUMMARY_RECORD_OFFSET: u64 = 1024;
+        const SUMMARY_HEADER_BYTES: u64 = 24;
+        const SUMMARY_BYTES: u64 = 40;
+        let offset = SUMMARY_RECORD_OFFSET
+            + SUMMARY_HEADER_BYTES
+            + index as u64 * SUMMARY_BYTES
+            + offset_in_summary;
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.write_all(&value.to_le_bytes()).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    fn write_frame_spk(
+        dir: &Path,
+        name: &str,
+        target: i32,
+        center: i32,
+        frame_id: i32,
+        data_type: i32,
+        kinematics_j2000: ([f64; 3], [f64; 3]),
+    ) -> String {
+        let (base_j2000, velocity_j2000) = kinematics_j2000;
+        let path = dir.join(name);
+        let epochs = vec![0.0, 100.0];
+        let states = epochs
+            .iter()
+            .flat_map(|&et| native_state(frame_id, linear_state(base_j2000, velocity_j2000, et)))
+            .collect();
+        let mut writer = SpkWriter::new_spk("adam-core-spicekit-030-frame-test");
+        writer
+            .add_type9(Type9Segment {
+                target,
+                center,
+                frame_id,
+                start_et: epochs[0],
+                end_et: epochs[1],
+                segment_id: format!("FRAME {target} {center} {frame_id} {data_type}"),
+                degree: 1,
+                states,
+                epochs,
+            })
+            .unwrap();
+        writer.write(&path).unwrap();
+        if data_type == 13 {
+            // Type 9 and Type 13 discrete-state layouts both contain six-state
+            // rows, epochs, and a trailing window-size-minus-one value. The
+            // published SpiceKit regression uses the same frozen conversion.
+            patch_summary_i32(&path, 0, 28, 13);
+        } else {
+            assert_eq!(data_type, 9);
+        }
+        path.display().to_string()
+    }
+
+    fn assert_state_close(actual: [f64; 6], expected: [f64; 6]) {
+        for (index, (&actual, &expected)) in actual.iter().zip(&expected).enumerate() {
+            let tolerance = 2.0e-11 * expected.abs().max(1.0);
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "component {index}: actual={actual:.17e}, expected={expected:.17e}, tolerance={tolerance:.3e}"
+            );
+        }
+    }
+
+    #[test]
+    fn spicekit_030_type9_and_type13_frames_match_independent_vectors() {
+        let dir = tempdir().unwrap();
+        let base = [12_345.25, -23_456.5, 34_567.75];
+        let velocity = [1.25, -2.5, 3.75];
+
+        for data_type in [9, 13] {
+            for frame_id in [1, 17] {
+                let path = write_frame_spk(
+                    dir.path(),
+                    &format!("direct-{data_type}-{frame_id}.bsp"),
+                    -95,
+                    0,
+                    frame_id,
+                    data_type,
+                    (base, velocity),
+                );
+                let spk = SpkFile::open(&path).unwrap();
+                assert_eq!(spk.segments()[0].data_type, data_type);
+                assert_eq!(spk.segments()[0].frame, frame_id);
+                assert_eq!(
+                    (spk.segments()[0].start_et, spk.segments()[0].end_et),
+                    (0.0, 100.0)
+                );
+
+                let mut backend = AdamCoreSpiceBackend::new();
+                backend.furnsh(&path).unwrap();
+                for et in [0.0, 37.5, 100.0] {
+                    let expected_j2000 = linear_state(base, velocity, et);
+                    let expected_eclip = rotate_j2000_to_eclipj2000_independent(expected_j2000);
+                    assert_state_close(backend.spkez(-95, et, "J2000", 0).unwrap(), expected_j2000);
+                    assert_state_close(
+                        backend.spkez(-95, et, "ECLIPJ2000", 0).unwrap(),
+                        expected_eclip,
+                    );
+
+                    // The re-exported no-frame reader remains native: J2000 is
+                    // bit-preserved and ECLIPJ2000 is not double-rotated.
+                    let expected_native = native_state(frame_id, expected_j2000);
+                    assert_state_close(spk.state(-95, 0, et).unwrap(), expected_native);
+                    if frame_id == 1 {
+                        assert_eq!(
+                            spk.state(-95, 0, et).unwrap().map(f64::to_bits),
+                            expected_j2000.map(f64::to_bits)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_frame_routes_compose_in_the_requested_frame() {
+        let dir = tempdir().unwrap();
+        let child_base = [7_000.0, -8_000.0, 9_000.0];
+        let child_velocity = [0.75, -1.25, 1.5];
+        let parent_base = [101_000.0, 202_000.0, -303_000.0];
+        let parent_velocity = [-4.0, 5.0, -6.0];
+        let child = write_frame_spk(
+            dir.path(),
+            "mixed-child-type9-eclip.bsp",
+            -95,
+            42,
+            17,
+            9,
+            (child_base, child_velocity),
+        );
+        let parent = write_frame_spk(
+            dir.path(),
+            "mixed-parent-type13-j2000.bsp",
+            42,
+            10,
+            1,
+            13,
+            (parent_base, parent_velocity),
+        );
+        let mut backend = AdamCoreSpiceBackend::new();
+        backend.furnsh(&child).unwrap();
+        backend.furnsh(&parent).unwrap();
+
+        for et in [0.0, 37.5, 100.0] {
+            let child_state = linear_state(child_base, child_velocity, et);
+            let parent_state = linear_state(parent_base, parent_velocity, et);
+            let expected_j2000 = std::array::from_fn(|i| child_state[i] + parent_state[i]);
+            assert_state_close(backend.spkez(-95, et, "J2000", 10).unwrap(), expected_j2000);
+            assert_state_close(
+                backend.spkez(-95, et, "ECLIPJ2000", 10).unwrap(),
+                rotate_j2000_to_eclipj2000_independent(expected_j2000),
+            );
+        }
+    }
+
+    #[test]
+    fn registry_path_alias_priority_and_unload_preserve_frame_results() {
+        let dir = tempdir().unwrap();
+        let lower_base = [10_000.0, 20_000.0, -30_000.0];
+        let lower_velocity = [1.0, 2.0, -3.0];
+        let higher_base = [40_000.0, -50_000.0, 60_000.0];
+        let higher_velocity = [4.0, -5.0, 6.0];
+        let lower = write_frame_spk(
+            dir.path(),
+            "lower-eclip.bsp",
+            -95,
+            10,
+            17,
+            9,
+            (lower_base, lower_velocity),
+        );
+        let higher = write_frame_spk(
+            dir.path(),
+            "higher-j2000.bsp",
+            -95,
+            10,
+            1,
+            9,
+            (higher_base, higher_velocity),
+        );
+        let double_slash = format!("{}//higher-j2000.bsp", dir.path().display());
+        let dot_alias = format!("{}/./higher-j2000.bsp", dir.path().display());
+
+        let mut backend = AdamCoreSpiceBackend::new();
+        backend.furnsh(&lower).unwrap();
+        backend.furnsh(&higher).unwrap();
+        backend.furnsh(&double_slash).unwrap();
+        backend.furnsh(&dot_alias).unwrap();
+        assert_eq!(
+            backend.registered_kernels(),
+            vec![lower.clone(), higher.clone()]
+        );
+        assert!(backend.is_registered(&double_slash));
+        assert!(backend.is_registered(&dot_alias));
+        assert_state_close(
+            backend.spkez(-95, 50.0, "J2000", 10).unwrap(),
+            linear_state(higher_base, higher_velocity, 50.0),
+        );
+
+        // Idempotent aliases do not reopen a loaded path. Unload through any
+        // equivalent spelling removes the same registry/pool entry and exposes
+        // the lower-priority ECLIPJ2000 segment, which is correctly composed.
+        std::fs::remove_file(&higher).unwrap();
+        backend.furnsh(&double_slash).unwrap();
+        backend.unload(&dot_alias);
+        assert_eq!(backend.registered_kernels(), vec![lower]);
+        assert_state_close(
+            backend.spkez(-95, 50.0, "J2000", 10).unwrap(),
+            linear_state(lower_base, lower_velocity, 50.0),
+        );
+    }
+
+    #[test]
+    fn failed_spk_registration_is_atomic_without_a_diagnostic_reopen() {
+        let dir = tempdir().unwrap();
+        let loaded = write_frame_spk(
+            dir.path(),
+            "loaded-before-failure.bsp",
+            -95,
+            10,
+            17,
+            9,
+            ([1_000.0, 2_000.0, 3_000.0], [1.0, 2.0, 3.0]),
+        );
+        let malformed = dir.path().join("malformed.bsp");
+        std::fs::write(&malformed, b"DAF/SPK ").unwrap();
+        let mut backend = AdamCoreSpiceBackend::new();
+        backend.furnsh(&loaded).unwrap();
+        let registered_before = backend.registered_kernels();
+        let pool_before = backend
+            .pool
+            .loaded()
+            .iter()
+            .map(|path| path.to_path_buf())
+            .collect::<Vec<_>>();
+
+        let error = backend
+            .furnsh(&malformed)
+            .expect_err("a malformed SPK must fail before registry insertion");
+        assert!(!error.to_string().is_empty());
+        assert_eq!(backend.registered_kernels(), registered_before);
+        assert_eq!(backend.pool.loaded(), pool_before);
+        assert_state_close(
+            backend.spkez(-95, 50.0, "J2000", 10).unwrap(),
+            linear_state([1_000.0, 2_000.0, 3_000.0], [1.0, 2.0, 3.0], 50.0),
+        );
+    }
+
+    #[test]
+    fn unsupported_selected_frame_fails_but_discarded_suffix_does_not() {
+        let dir = tempdir().unwrap();
+        let child = write_frame_spk(
+            dir.path(),
+            "supported-child.bsp",
+            -95,
+            10,
+            17,
+            9,
+            ([7_000.0, 8_000.0, 9_000.0], [0.7, 0.8, 0.9]),
+        );
+        let discarded = write_frame_spk(
+            dir.path(),
+            "discarded-unsupported-suffix.bsp",
+            10,
+            0,
+            999,
+            9,
+            ([100_000.0, 200_000.0, 300_000.0], [1.0, 2.0, 3.0]),
+        );
+        let mut backend = AdamCoreSpiceBackend::new();
+        backend.furnsh(&child).unwrap();
+        backend.furnsh(&discarded).unwrap();
+        assert_state_close(
+            backend.spkez(-95, 50.0, "J2000", 10).unwrap(),
+            linear_state([7_000.0, 8_000.0, 9_000.0], [0.7, 0.8, 0.9], 50.0),
+        );
+
+        let selected_child = write_frame_spk(
+            dir.path(),
+            "selected-child.bsp",
+            -96,
+            42,
+            17,
+            9,
+            ([1_000.0, 2_000.0, 3_000.0], [0.1, 0.2, 0.3]),
+        );
+        let selected_parent = write_frame_spk(
+            dir.path(),
+            "selected-unsupported-parent.bsp",
+            42,
+            10,
+            999,
+            13,
+            ([4_000.0, 5_000.0, 6_000.0], [0.4, 0.5, 0.6]),
+        );
+        backend.furnsh(&selected_child).unwrap();
+        backend.furnsh(&selected_parent).unwrap();
+        let error = backend
+            .spkez(-96, 50.0, "J2000", 10)
+            .expect_err("a selected unsupported frame must not return plausible output");
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported SPK reference frame 999"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn exact_spicekit_030_registry_resolution_is_frozen() {
+        let lock = include_str!("../../../Cargo.lock");
+        assert!(lock.contains(
+            "name = \"spicekit\"\nversion = \"0.3.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"b7a56003a056da9100e36fb613a95006ca2fdb52ec150043fcdac632a4800076\""
+        ));
     }
 
     #[test]
