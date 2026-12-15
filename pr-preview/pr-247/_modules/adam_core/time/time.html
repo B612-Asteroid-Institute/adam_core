@@ -698,24 +698,28 @@
 <div class="viewcode-block" id="Timestamp.et">
 <a class="viewcode-back" href="../../../reference/api/adam_core.time.time.html#adam_core.time.Timestamp.et">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">et</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">pa</span><span class="o">.</span><span class="n">lib</span><span class="o">.</span><span class="n">DoubleArray</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Returns the times as ET seconds in a pyarrow array.</span>
-<span class="sd">        """</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">scale</span> <span class="ow">in</span> <span class="n">_RUST_RESCALE_SCALES</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">_has_nulls</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">days</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">nanos</span><span class="p">):</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">adam_core</span><span class="w"> </span><span class="kn">import</span> <span class="n">_rust_native</span> <span class="k">as</span> <span class="n">_rn</span>
+<span class="w">        </span><span class="sd">"""Return ET seconds past J2000 TDB in a PyArrow array.</span>
 
-            <span class="c1"># Fused rescale-to-TDB plus ET conversion in one crossing.</span>
-            <span class="k">return</span> <span class="n">pa</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
-                <span class="n">_rn</span><span class="o">.</span><span class="n">timestamp_et_numpy</span><span class="p">(</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">days</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">nanos</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">scale</span><span class="p">,</span>
-                <span class="p">),</span>
-                <span class="nb">type</span><span class="o">=</span><span class="n">pa</span><span class="o">.</span><span class="n">float64</span><span class="p">(),</span>
-            <span class="p">)</span>
-        <span class="n">tdb</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">rescale</span><span class="p">(</span><span class="s2">"tdb"</span><span class="p">)</span>
-        <span class="n">mjd</span> <span class="o">=</span> <span class="n">tdb</span><span class="o">.</span><span class="n">mjd</span><span class="p">()</span>
-        <span class="k">return</span> <span class="n">pc</span><span class="o">.</span><span class="n">multiply</span><span class="p">(</span><span class="n">pc</span><span class="o">.</span><span class="n">subtract</span><span class="p">(</span><span class="n">mjd</span><span class="p">,</span> <span class="n">_J2000_TDB_MJD</span><span class="p">),</span> <span class="n">_SECONDS_IN_DAY</span><span class="p">)</span></div>
+<span class="sd">        Conversion uses the canonical split day/nanosecond epoch rather than</span>
+<span class="sd">        first projecting an absolute floating-point MJD. Null rows are</span>
+<span class="sd">        preserved. Nullable ``tdb``, ``utc``, ``tai``, and ``tt`` inputs use</span>
+<span class="sd">        the same native rescale-and-convert path as dense inputs; ``ut1``</span>
+<span class="sd">        retains its explicit Astropy/IERS provider boundary.</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="n">_has_nulls</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">days</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">nanos</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">_timestamp_et_nullable</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">scale</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">_RUST_RESCALE_SCALES</span><span class="p">:</span>
+            <span class="bp">self</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">rescale</span><span class="p">(</span><span class="s2">"tdb"</span><span class="p">)</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">adam_core</span><span class="w"> </span><span class="kn">import</span> <span class="n">_rust_native</span> <span class="k">as</span> <span class="n">_rn</span>
+
+        <span class="k">return</span> <span class="n">pa</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
+            <span class="n">_rn</span><span class="o">.</span><span class="n">timestamp_et_numpy</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">days</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">nanos</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">scale</span><span class="p">,</span>
+            <span class="p">),</span>
+            <span class="nb">type</span><span class="o">=</span><span class="n">pa</span><span class="o">.</span><span class="n">float64</span><span class="p">(),</span>
+        <span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="Timestamp.to_numpy">
@@ -796,7 +800,51 @@
 <a class="viewcode-back" href="../../../reference/api/adam_core.time.time.html#adam_core.time.Timestamp.from_et">[docs]</a>
     <span class="nd">@classmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">from_et</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">et</span><span class="p">:</span> <span class="n">pa</span><span class="o">.</span><span class="n">lib</span><span class="o">.</span><span class="n">DoubleArray</span><span class="p">,</span> <span class="n">scale</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"tdb"</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Timestamp</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">from_mjd</span><span class="p">(</span><span class="n">pc</span><span class="o">.</span><span class="n">divide</span><span class="p">(</span><span class="n">et</span><span class="p">,</span> <span class="mi">86400</span><span class="p">),</span> <span class="n">scale</span><span class="p">)</span></div>
+<span class="w">        </span><span class="sd">"""Create timestamps from SPICE ephemeris time (ET).</span>
+
+<span class="sd">        ET is interpreted as TDB seconds past J2000 (MJD 51544.5 TDB).</span>
+<span class="sd">        ``scale`` selects the returned representation; conversion to another</span>
+<span class="sd">        scale happens only after constructing the physical instant in TDB.</span>
+<span class="sd">        Each input is stored at the nearest integer nanosecond. Consequently,</span>
+<span class="sd">        distinct adjacent binary64 ET values can map to the same timestamp</span>
+<span class="sd">        when their spacing is below one nanosecond. In particular, within</span>
+<span class="sd">        roughly ``abs(ET) &lt; 2**23`` seconds (about 97 days from J2000), neither</span>
+<span class="sd">        a bit-exact raw-float round trip nor rejection of the adjacent float</span>
+<span class="sd">        outside an SPK bound is guaranteed. No coverage tolerance is implied.</span>
+
+<span class="sd">        Raises</span>
+<span class="sd">        ------</span>
+<span class="sd">        ValueError</span>
+<span class="sd">            If an ET value is non-finite or outside the supported range, or</span>
+<span class="sd">            if ``scale`` is not a supported output representation.</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">et</span><span class="p">,</span> <span class="n">pa</span><span class="o">.</span><span class="n">ChunkedArray</span><span class="p">):</span>
+            <span class="n">et</span> <span class="o">=</span> <span class="n">et</span><span class="o">.</span><span class="n">combine_chunks</span><span class="p">()</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">et</span><span class="p">,</span> <span class="n">pa</span><span class="o">.</span><span class="n">Array</span><span class="p">):</span>
+            <span class="n">et_array</span> <span class="o">=</span> <span class="n">et</span><span class="o">.</span><span class="n">cast</span><span class="p">(</span><span class="n">pa</span><span class="o">.</span><span class="n">float64</span><span class="p">())</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">et_array</span> <span class="o">=</span> <span class="n">pa</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">et</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">pa</span><span class="o">.</span><span class="n">float64</span><span class="p">())</span>
+
+        <span class="n">null_mask</span> <span class="o">=</span> <span class="n">pc</span><span class="o">.</span><span class="n">is_null</span><span class="p">(</span><span class="n">et_array</span><span class="p">)</span>
+        <span class="n">dense_et</span> <span class="o">=</span> <span class="n">pc</span><span class="o">.</span><span class="n">fill_null</span><span class="p">(</span><span class="n">et_array</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
+
+        <span class="kn">from</span><span class="w"> </span><span class="nn">adam_core</span><span class="w"> </span><span class="kn">import</span> <span class="n">_rust_native</span> <span class="k">as</span> <span class="n">_rn</span>
+
+        <span class="n">days</span><span class="p">,</span> <span class="n">nanos</span> <span class="o">=</span> <span class="n">_rn</span><span class="o">.</span><span class="n">timestamp_from_et_numpy</span><span class="p">(</span>
+            <span class="n">dense_et</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">result</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="n">from_kwargs</span><span class="p">(</span><span class="n">days</span><span class="o">=</span><span class="n">days</span><span class="p">,</span> <span class="n">nanos</span><span class="o">=</span><span class="n">nanos</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="s2">"tdb"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">scale</span> <span class="o">!=</span> <span class="s2">"tdb"</span><span class="p">:</span>
+            <span class="n">result</span> <span class="o">=</span> <span class="n">result</span><span class="o">.</span><span class="n">rescale</span><span class="p">(</span><span class="n">scale</span><span class="p">)</span>
+
+        <span class="k">if</span> <span class="n">et_array</span><span class="o">.</span><span class="n">null_count</span><span class="p">:</span>
+            <span class="n">mask</span> <span class="o">=</span> <span class="n">null_mask</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+            <span class="k">return</span> <span class="bp">cls</span><span class="o">.</span><span class="n">from_kwargs</span><span class="p">(</span>
+                <span class="n">days</span><span class="o">=</span><span class="n">pa</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">days</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span> <span class="n">mask</span><span class="o">=</span><span class="n">mask</span><span class="p">),</span>
+                <span class="n">nanos</span><span class="o">=</span><span class="n">pa</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">nanos</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span> <span class="n">mask</span><span class="o">=</span><span class="n">mask</span><span class="p">),</span>
+                <span class="n">scale</span><span class="o">=</span><span class="n">result</span><span class="o">.</span><span class="n">scale</span><span class="p">,</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">result</span></div>
 
 
 <div class="viewcode-block" id="Timestamp.fractional_days">
@@ -1367,6 +1415,27 @@
 
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_timestamp_et_nullable</span><span class="p">(</span><span class="n">times</span><span class="p">:</span> <span class="n">Timestamp</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">pa</span><span class="o">.</span><span class="n">DoubleArray</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Preserve null rows while using the dense split-epoch ET kernel."""</span>
+    <span class="n">nulls</span> <span class="o">=</span> <span class="n">pc</span><span class="o">.</span><span class="n">or_</span><span class="p">(</span><span class="n">pc</span><span class="o">.</span><span class="n">is_null</span><span class="p">(</span><span class="n">times</span><span class="o">.</span><span class="n">days</span><span class="p">),</span> <span class="n">pc</span><span class="o">.</span><span class="n">is_null</span><span class="p">(</span><span class="n">times</span><span class="o">.</span><span class="n">nanos</span><span class="p">))</span>
+    <span class="n">days</span> <span class="o">=</span> <span class="n">pc</span><span class="o">.</span><span class="n">fill_null</span><span class="p">(</span><span class="n">times</span><span class="o">.</span><span class="n">days</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">_J2000_TDB_MJD</span><span class="p">))</span>
+    <span class="n">nanos</span> <span class="o">=</span> <span class="n">pc</span><span class="o">.</span><span class="n">fill_null</span><span class="p">(</span><span class="n">times</span><span class="o">.</span><span class="n">nanos</span><span class="p">,</span> <span class="n">_NANOS_IN_DAY</span> <span class="o">//</span> <span class="mi">2</span><span class="p">)</span>
+
+    <span class="k">if</span> <span class="n">times</span><span class="o">.</span><span class="n">scale</span> <span class="ow">in</span> <span class="n">_RUST_RESCALE_SCALES</span><span class="p">:</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">adam_core</span><span class="w"> </span><span class="kn">import</span> <span class="n">_rust_native</span> <span class="k">as</span> <span class="n">_rn</span>
+
+        <span class="n">values</span> <span class="o">=</span> <span class="n">_rn</span><span class="o">.</span><span class="n">timestamp_et_numpy</span><span class="p">(</span>
+            <span class="n">days</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
+            <span class="n">nanos</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
+            <span class="n">times</span><span class="o">.</span><span class="n">scale</span><span class="p">,</span>
+        <span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="c1"># Keep provider-owned scales on the existing public rescale boundary.</span>
+        <span class="n">dense</span> <span class="o">=</span> <span class="n">Timestamp</span><span class="o">.</span><span class="n">from_kwargs</span><span class="p">(</span><span class="n">days</span><span class="o">=</span><span class="n">days</span><span class="p">,</span> <span class="n">nanos</span><span class="o">=</span><span class="n">nanos</span><span class="p">,</span> <span class="n">scale</span><span class="o">=</span><span class="n">times</span><span class="o">.</span><span class="n">scale</span><span class="p">)</span>
+        <span class="n">values</span> <span class="o">=</span> <span class="n">dense</span><span class="o">.</span><span class="n">et</span><span class="p">()</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">pa</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">mask</span><span class="o">=</span><span class="n">nulls</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">(</span><span class="n">zero_copy_only</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_precision_max_deviation</span><span class="p">(</span><span class="n">precision</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>
     <span class="k">if</span> <span class="n">precision</span> <span class="o">==</span> <span class="s2">"ns"</span><span class="p">:</span>
         <span class="k">return</span> <span class="mi">0</span>
@@ -1418,7 +1487,7 @@
             
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on 2026-12-14</div>
+              Last updated on 2026-12-15</div>
           </div>
           <div class="right-details">
             

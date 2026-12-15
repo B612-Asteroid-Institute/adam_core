@@ -479,7 +479,9 @@ windowing, and cache keys deterministic.</p>
 <p>Interoperability: Astropy and ET.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">adam_core.time</span><span class="w"> </span><span class="kn">import</span> <span class="n">Timestamp</span>
 
+<span class="c1"># SPICE ET is TDB seconds past J2000 (MJD 51544.5 TDB).</span>
 <span class="n">t_et</span><span class="p">:</span> <span class="n">Timestamp</span> <span class="o">=</span> <span class="n">Timestamp</span><span class="o">.</span><span class="n">from_et</span><span class="p">([</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">86400.0</span><span class="p">],</span> <span class="n">scale</span><span class="o">=</span><span class="s2">"tdb"</span><span class="p">)</span>
+<span class="n">t_et_utc</span><span class="p">:</span> <span class="n">Timestamp</span> <span class="o">=</span> <span class="n">Timestamp</span><span class="o">.</span><span class="n">from_et</span><span class="p">([</span><span class="mf">0.0</span><span class="p">],</span> <span class="n">scale</span><span class="o">=</span><span class="s2">"utc"</span><span class="p">)</span>
 <span class="n">astropy_time</span> <span class="o">=</span> <span class="n">t_et</span><span class="o">.</span><span class="n">to_astropy</span><span class="p">()</span>
 <span class="n">round_trip</span><span class="p">:</span> <span class="n">Timestamp</span> <span class="o">=</span> <span class="n">Timestamp</span><span class="o">.</span><span class="n">from_astropy</span><span class="p">(</span><span class="n">astropy_time</span><span class="p">)</span>
 </pre></div>
@@ -612,7 +614,7 @@ for stable cache keys and quick identity checks.</p>
             
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on 2026-12-14</div>
+              Last updated on 2026-12-15</div>
           </div>
           <div class="right-details">
             

@@ -627,7 +627,12 @@ whether each element is equal.</p>
 <dl class="py method">
 <dt class="sig sig-object py" id="adam_core.time.Timestamp.et">
 <span class="sig-name descname"><span class="pre">et</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://arrow.apache.org/docs/python/generated/pyarrow.DoubleArray.html#pyarrow.DoubleArray" title="(in Apache Arrow v26.0.1)"><span class="pre">DoubleArray</span></a></span></span><a class="reference internal" href="../../_modules/adam_core/time/time.html#Timestamp.et"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#adam_core.time.Timestamp.et" title="Link to this definition">¶</a></dt>
-<dd><p>Returns the times as ET seconds in a pyarrow array.</p>
+<dd><p>Return ET seconds past J2000 TDB in a PyArrow array.</p>
+<p>Conversion uses the canonical split day/nanosecond epoch rather than
+first projecting an absolute floating-point MJD. Null rows are
+preserved. Nullable <code class="docutils literal notranslate"><span class="pre">tdb</span></code>, <code class="docutils literal notranslate"><span class="pre">utc</span></code>, <code class="docutils literal notranslate"><span class="pre">tai</span></code>, and <code class="docutils literal notranslate"><span class="pre">tt</span></code> inputs use
+the same native rescale-and-convert path as dense inputs; <code class="docutils literal notranslate"><span class="pre">ut1</span></code>
+retains its explicit Astropy/IERS provider boundary.</p>
 </dd></dl>
 
 <dl class="py method">
@@ -648,7 +653,23 @@ supported scales are “tai”, “tt”, “ut1”, “utc”, and “tdb”.</
 <dl class="py method">
 <dt class="sig sig-object py" id="adam_core.time.Timestamp.from_et">
 <em class="property"><span class="k"><span class="pre">classmethod</span></span><span class="w"> </span></em><span class="sig-name descname"><span class="pre">from_et</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">et</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://arrow.apache.org/docs/python/generated/pyarrow.DoubleArray.html#pyarrow.DoubleArray" title="(in Apache Arrow v26.0.1)"><span class="pre">DoubleArray</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">scale</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">'tdb'</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="adam_core.time.time.html#adam_core.time.time.Timestamp" title="adam_core.time.time.Timestamp"><span class="pre">Timestamp</span></a></span></span><a class="reference internal" href="../../_modules/adam_core/time/time.html#Timestamp.from_et"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#adam_core.time.Timestamp.from_et" title="Link to this definition">¶</a></dt>
-<dd></dd></dl>
+<dd><p>Create timestamps from SPICE ephemeris time (ET).</p>
+<p>ET is interpreted as TDB seconds past J2000 (MJD 51544.5 TDB).
+<code class="docutils literal notranslate"><span class="pre">scale</span></code> selects the returned representation; conversion to another
+scale happens only after constructing the physical instant in TDB.
+Each input is stored at the nearest integer nanosecond. Consequently,
+distinct adjacent binary64 ET values can map to the same timestamp
+when their spacing is below one nanosecond. In particular, within
+roughly <code class="docutils literal notranslate"><span class="pre">abs(ET)</span> <span class="pre">&lt;</span> <span class="pre">2**23</span></code> seconds (about 97 days from J2000), neither
+a bit-exact raw-float round trip nor rejection of the adjacent float
+outside an SPK bound is guaranteed. No coverage tolerance is implied.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Raises<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If an ET value is non-finite or outside the supported range, or
+    if <code class="docutils literal notranslate"><span class="pre">scale</span></code> is not a supported output representation.</p>
+</dd>
+</dl>
+</dd></dl>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="adam_core.time.Timestamp.from_iso8601">
@@ -931,7 +952,7 @@ elements from self. Order is not necessarily preserved.</p>
             
             <a href="https://github.com/pradyunsg/furo">Furo</a>
             <div class="last-updated">
-              Last updated on 2026-12-14</div>
+              Last updated on 2026-12-15</div>
           </div>
           <div class="right-details">
             
