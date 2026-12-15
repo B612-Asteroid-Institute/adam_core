@@ -12,6 +12,15 @@ This file contains notable changes in adam-core
   Its `scale` argument now selects the returned representation after TDB
   construction; non-finite or out-of-range ET values and unsupported output
   scales are rejected instead of being silently interpreted as dates.
+- `Timestamp.et` and native SPICE consumers now derive ET directly from split
+  TDB day/nanosecond epochs, avoiding absolute-MJD cancellation at exact SPK
+  bounds. This intentionally changes some frozen ET float values (by up to
+  about 1.25 microseconds over the qualified 1800--2200 range). Nullable
+  supported-scale inputs now return null-preserving Arrow ET arrays instead of
+  raising `TypeError`. `Timestamp.from_et` still stores the nearest nanosecond:
+  within roughly `abs(ET) < 2**23` seconds of J2000, adjacent binary64 values
+  can therefore collapse, so universal bit-exact inversion and adjacent-float
+  SPK-edge rejection are not promised.
 - Strongly hyperbolic universal-variable propagation uses a finite bracket and
   progress-safeguarded Newton/bisection solve, including arc and light-time
   continuation. It avoids Stumpff overflow, preserves `Dual` derivatives, and

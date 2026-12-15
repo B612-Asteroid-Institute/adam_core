@@ -1,5 +1,6 @@
 import json
 import warnings
+from fractions import Fraction
 from pathlib import Path
 
 import astropy.time
@@ -176,6 +177,11 @@ class TestMJDConversions:
 
 
 class TestETConversions:
+    @staticmethod
+    def _rational_et(days: int, nanos: int) -> float:
+        total_nanos = (days - 51_544) * 86_400_000_000_000 + nanos - 43_200_000_000_000
+        return float(Fraction(total_nanos, 1_000_000_000))
+
     def test_j2000_epoch_and_day_offsets(self):
         have = Timestamp.from_et([0.0, 86_400.0, -86_400.0])
         assert have.scale == "tdb"
@@ -210,7 +216,40 @@ class TestETConversions:
             69_182_404_876,
         ]
 
-    def test_et_round_trip(self):
+    def test_et_uses_split_epoch_rational_oracle(self):
+        days = np.array(
+            [
+                np.iinfo(np.int64).min,
+                51_543,
+                51_544,
+                51_544,
+                51_544,
+                51_545,
+                60_600,
+                np.iinfo(np.int64).max,
+            ],
+            dtype=np.int64,
+        )
+        nanos = np.array(
+            [
+                0,
+                86_399_999_999_999,
+                0,
+                43_199_999_999_999,
+                43_200_000_000_000,
+                0,
+                69_182_404_876,
+                86_399_999_999_999,
+            ],
+            dtype=np.int64,
+        )
+        times = Timestamp.from_kwargs(days=days, nanos=nanos, scale="tdb")
+        expected = np.array(
+            [self._rational_et(int(day), int(nano)) for day, nano in zip(days, nanos)]
+        )
+        npt.assert_array_equal(times.et().to_numpy(zero_copy_only=False), expected)
+
+    def test_et_round_trip_is_exact_for_representable_contemporary_inputs(self):
         et = np.array(
             [
                 -100_000_000.0,
@@ -220,12 +259,61 @@ class TestETConversions:
                 0.5,
                 86_400.25,
                 782_395_269.182_404_9,
+                782_568_069.182_404_9,
             ]
         )
-        round_trip = Timestamp.from_et(et).et().to_numpy(zero_copy_only=False)
-        # ET is projected back through a float MJD, whose modern-epoch ULP is
-        # sub-microsecond. The split Timestamp itself retains nanoseconds.
-        npt.assert_allclose(round_trip, et, rtol=0, atol=1e-6)
+        npt.assert_array_equal(
+            Timestamp.from_et(et).et().to_numpy(zero_copy_only=False), et
+        )
+
+    def test_et_preserves_dense_chunked_nullable_all_null_and_empty(self):
+        chunked = pa.chunked_array(
+            [[782_395_269.182_404_9, None], [-1e-9, 0.0]], type=pa.float64()
+        )
+        times = Timestamp.from_et(chunked)
+        assert times.et().to_pylist() == [782_395_269.182_404_9, None, -1e-9, 0.0]
+
+        all_null = Timestamp.from_et(pa.array([None, None], type=pa.float64()))
+        assert all_null.et().to_pylist() == [None, None]
+        assert Timestamp.from_et([]).et().to_pylist() == []
+
+    @pytest.mark.parametrize("scale", ["tdb", "utc", "tai", "tt"])
+    def test_et_round_trip_preserves_supported_physical_scale_routes(self, scale):
+        et = np.array([782_395_269.182_404_9, 782_438_469.182_404_9])
+        times = Timestamp.from_et(et, scale=scale)
+        assert times.scale == scale
+        npt.assert_array_equal(times.et().to_numpy(zero_copy_only=False), et)
+
+    @pytest.mark.parametrize("scale", ["tdb", "utc", "tai", "tt"])
+    def test_nullable_et_preserves_supported_physical_scale_routes(self, scale):
+        et = pa.array([782_395_269.182_404_9, None, 782_438_469.182_404_9])
+        times = Timestamp.from_et(et, scale=scale)
+        assert times.scale == scale
+        assert times.et().to_pylist() == [
+            782_395_269.182_404_9,
+            None,
+            782_438_469.182_404_9,
+        ]
+
+    def test_et_post_python_rescale_uses_split_tdb_epoch(self):
+        ut1 = Timestamp.from_kwargs(days=[60_600], nanos=[0], scale="ut1")
+        tdb = ut1.rescale("tdb")
+        expected = np.array(
+            [self._rational_et(tdb.days[0].as_py(), tdb.nanos[0].as_py())]
+        )
+        npt.assert_array_equal(ut1.et().to_numpy(zero_copy_only=False), expected)
+
+    def test_from_et_nanosecond_storage_can_conflate_adjacent_floats(self):
+        adjacent = np.array([1_000_000.0, np.nextafter(1_000_000.0, np.inf)])
+        assert adjacent[0] != adjacent[1]
+        for scale in ("tdb", "utc", "tai", "tt"):
+            times = Timestamp.from_et(adjacent, scale=scale)
+            assert times.days[0].as_py() == times.days[1].as_py()
+            assert times.nanos[0].as_py() == times.nanos[1].as_py()
+            npt.assert_array_equal(
+                times.et().to_numpy(zero_copy_only=False),
+                np.array([1_000_000.0, 1_000_000.0]),
+            )
 
     def test_requested_utc_scale_rescales_from_tdb(self):
         have = Timestamp.from_et([782_395_269.182_404_9], scale="utc")
@@ -964,12 +1052,23 @@ def test_time_scale_fixture_matches_current_timestamp_contract():
         nanos=tdb_case["tdb"]["nanos"],
         scale="tdb",
     )
-    npt.assert_allclose(
-        np.array(tdb.et().to_pylist()),
-        np.array(tdb_case["et_seconds"]),
-        rtol=0,
-        atol=1e-9,
+    # `et_seconds` freezes the former absolute-float-MJD projection. Preserve
+    # that fixture as historical evidence, but compare physical ET against an
+    # independent rational oracle over the canonical split epoch instead.
+    legacy_from_mjd = (np.array(tdb_case["mjd_tdb"]) - 51_544.5) * 86_400.0
+    npt.assert_array_equal(legacy_from_mjd, np.array(tdb_case["et_seconds"]))
+    exact_from_split = np.array(
+        [
+            float(
+                Fraction(
+                    (day - 51_544) * 86_400_000_000_000 + nanos - 43_200_000_000_000,
+                    1_000_000_000,
+                )
+            )
+            for day, nanos in zip(tdb_case["tdb"]["days"], tdb_case["tdb"]["nanos"])
+        ]
     )
+    npt.assert_array_equal(np.array(tdb.et().to_pylist()), exact_from_split)
 
 
 def test_timestamp_arithmetic_fixture_matches_legacy_contract():

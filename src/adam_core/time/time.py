@@ -229,24 +229,28 @@ class Timestamp(qv.Table):
         )
 
     def et(self) -> pa.lib.DoubleArray:
-        """
-        Returns the times as ET seconds in a pyarrow array.
-        """
-        if self.scale in _RUST_RESCALE_SCALES and not _has_nulls(self.days, self.nanos):
-            from adam_core import _rust_native as _rn
+        """Return ET seconds past J2000 TDB in a PyArrow array.
 
-            # Fused rescale-to-TDB plus ET conversion in one crossing.
-            return pa.array(
-                _rn.timestamp_et_numpy(
-                    self.days.to_numpy(zero_copy_only=False),
-                    self.nanos.to_numpy(zero_copy_only=False),
-                    self.scale,
-                ),
-                type=pa.float64(),
-            )
-        tdb = self.rescale("tdb")
-        mjd = tdb.mjd()
-        return pc.multiply(pc.subtract(mjd, _J2000_TDB_MJD), _SECONDS_IN_DAY)
+        Conversion uses the canonical split day/nanosecond epoch rather than
+        first projecting an absolute floating-point MJD. Null rows are
+        preserved. Nullable ``tdb``, ``utc``, ``tai``, and ``tt`` inputs use
+        the same native rescale-and-convert path as dense inputs; ``ut1``
+        retains its explicit Astropy/IERS provider boundary.
+        """
+        if _has_nulls(self.days, self.nanos):
+            return _timestamp_et_nullable(self)
+        if self.scale not in _RUST_RESCALE_SCALES:
+            self = self.rescale("tdb")
+        from adam_core import _rust_native as _rn
+
+        return pa.array(
+            _rn.timestamp_et_numpy(
+                self.days.to_numpy(zero_copy_only=False),
+                self.nanos.to_numpy(zero_copy_only=False),
+                self.scale,
+            ),
+            type=pa.float64(),
+        )
 
     def to_numpy(self) -> np.ndarray:
         """
@@ -314,6 +318,12 @@ class Timestamp(qv.Table):
         ET is interpreted as TDB seconds past J2000 (MJD 51544.5 TDB).
         ``scale`` selects the returned representation; conversion to another
         scale happens only after constructing the physical instant in TDB.
+        Each input is stored at the nearest integer nanosecond. Consequently,
+        distinct adjacent binary64 ET values can map to the same timestamp
+        when their spacing is below one nanosecond. In particular, within
+        roughly ``abs(ET) < 2**23`` seconds (about 97 days from J2000), neither
+        a bit-exact raw-float round trip nor rejection of the adjacent float
+        outside an SPK bound is guaranteed. No coverage tolerance is implied.
 
         Raises
         ------
@@ -851,6 +861,27 @@ class Timestamp(qv.Table):
         left_keys = {"days": rounded.days, "nanos": rounded.nanos}
         right_keys = {"days": other_rounded.days, "nanos": other_rounded.nanos}
         return qv.MultiKeyLinkage(self, other, left_keys, right_keys)
+
+
+def _timestamp_et_nullable(times: Timestamp) -> pa.DoubleArray:
+    """Preserve null rows while using the dense split-epoch ET kernel."""
+    nulls = pc.or_(pc.is_null(times.days), pc.is_null(times.nanos))
+    days = pc.fill_null(times.days, int(_J2000_TDB_MJD))
+    nanos = pc.fill_null(times.nanos, _NANOS_IN_DAY // 2)
+
+    if times.scale in _RUST_RESCALE_SCALES:
+        from adam_core import _rust_native as _rn
+
+        values = _rn.timestamp_et_numpy(
+            days.to_numpy(zero_copy_only=False),
+            nanos.to_numpy(zero_copy_only=False),
+            times.scale,
+        )
+    else:
+        # Keep provider-owned scales on the existing public rescale boundary.
+        dense = Timestamp.from_kwargs(days=days, nanos=nanos, scale=times.scale)
+        values = dense.et().to_numpy(zero_copy_only=False)
+    return pa.array(values, mask=nulls.to_numpy(zero_copy_only=False))
 
 
 def _precision_max_deviation(precision: str) -> int:

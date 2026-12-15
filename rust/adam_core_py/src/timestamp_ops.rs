@@ -20,8 +20,6 @@ const NANOS_IN_SECOND: i64 = 1_000_000_000;
 const NANOS_IN_MICROSECOND: i64 = 1_000;
 const HALF_DAY_NANOS: i64 = NANOS_IN_DAY / 2;
 const UNIX_EPOCH_MJD: i64 = 40_587;
-const J2000_TDB_MJD: f64 = 51_544.5;
-const SECONDS_IN_DAY: f64 = 86_400.0;
 
 fn int_column(values: &PyReadonlyArray1<'_, i64>, label: &str) -> PyResult<Vec<i64>> {
     values
@@ -425,8 +423,8 @@ fn timestamp_from_et_numpy<'py>(
     Ok((days.into_pyarray(py), nanos.into_pyarray(py)))
 }
 
-/// Fused `Timestamp.et`: rescale to TDB and convert MJD to ET seconds in one
-/// crossing.
+/// Fused `Timestamp.et`: rescale to TDB and convert the split epoch to ET
+/// seconds in one crossing.
 #[pyfunction]
 fn timestamp_et_numpy<'py>(
     py: Python<'py>,
@@ -438,10 +436,8 @@ fn timestamp_et_numpy<'py>(
     let nanos = int_column(&nanos, "nanos")?;
     let times = rescaled(&days, &nanos, scale, Some("tdb"))?;
     Ok(times
-        .mjd_values()
-        .into_iter()
-        .map(|mjd| (mjd - J2000_TDB_MJD) * SECONDS_IN_DAY)
-        .collect::<Vec<_>>()
+        .tdb_et_seconds()
+        .map_err(|err| PyValueError::new_err(err.to_string()))?
         .into_pyarray(py))
 }
 
@@ -608,11 +604,7 @@ fn benchmark_timestamp_ops_numpy(
         let rescaled = times.rescale(TimeScale::Tdb).expect("rescale");
         let keys = keys(&rescaled);
         let floors: Vec<i64> = nanos.iter().map(|value| value / 1_000_000).collect();
-        let et: Vec<f64> = rescaled
-            .mjd_values()
-            .into_iter()
-            .map(|mjd| (mjd - J2000_TDB_MJD) * SECONDS_IN_DAY)
-            .collect();
+        let et = rescaled.tdb_et_seconds().expect("TDB ET conversion");
         (keys, floors, et)
     })
 }

@@ -125,6 +125,17 @@ def float_list(values: list[float | None]) -> list[float]:
     return output
 
 
+def legacy_et_seconds(timestamp: Timestamp) -> list[float]:
+    """Reproduce the fixture's frozen pre-split-epoch ET projection.
+
+    ``tdb_et_cases.et_seconds`` is historical parity evidence, not the current
+    physical ET oracle. Keep regeneration deterministic after ``Timestamp.et``
+    moved to split day/nanosecond arithmetic.
+    """
+    mjd = np.asarray(timestamp.mjd().to_pylist(), dtype=np.float64)
+    return ((mjd - 51_544.5) * 86_400.0).tolist()
+
+
 def build_rescale_cases() -> list[RescaleCase]:
     cases: list[RescaleCase] = []
     for from_scale in RESCALE_CORRECTNESS_SCALES:
@@ -172,7 +183,8 @@ def build_fixture() -> Fixture:
         "source_contract": (
             "Authoritative ERFA Utctai/Taiutc absolute two-part-JD conversion for "
             "UTC/TAI edges, constant TAI/TT offset, project-local TT/TDB approximation, "
-            "Astropy/IERS-owned UT1 conversions, and pure arithmetic MJD_TDB to ET seconds."
+            "Astropy/IERS-owned UT1 conversions, and frozen legacy absolute-MJD "
+            "projection in tdb_et_cases.et_seconds."
         ),
         "scales": list(SCALES),
         "post_1999_leap_second_days": list(POST_1999_LEAP_SECOND_DAYS),
@@ -181,7 +193,7 @@ def build_fixture() -> Fixture:
         "tdb_et_cases": {
             "tdb": payload(tdb_times),
             "mjd_tdb": float_list(tdb_times.mjd().to_pylist()),
-            "et_seconds": float_list(tdb_times.et().to_pylist()),
+            "et_seconds": legacy_et_seconds(tdb_times),
         },
         "rescale_correctness_scales": list(RESCALE_CORRECTNESS_SCALES),
         "rescale_correctness_input": {

@@ -60,6 +60,44 @@ impl Epoch {
     }
 }
 
+/// Convert one split TDB epoch to ET without first projecting the absolute MJD
+/// into a single float. The signed remainder keeps values just before J2000
+/// from being formed by cancellation between `-1.0` and nearly `+1.0` seconds.
+fn tdb_epoch_et_seconds(epoch: &Epoch) -> SchemaResult<f64> {
+    let delta_nanos = epoch.nanos.checked_sub(J2000_TDB_NANOS).ok_or_else(|| {
+        SchemaError::InvalidRecordBatch("TDB nanosecond delta is outside the ET range".to_string())
+    })?;
+
+    // Contemporary epochs fit in an i64 nanosecond delta. Keep that common
+    // path free of i128 division while retaining the full i64-day fallback.
+    if let Some(total_nanos) = epoch
+        .days
+        .checked_sub(J2000_TDB_MJD_DAY)
+        .and_then(|days| days.checked_mul(NANOS_PER_DAY))
+        .and_then(|nanos| nanos.checked_add(delta_nanos))
+    {
+        let whole_seconds = total_nanos / NANOS_PER_SECOND;
+        let signed_remainder_nanos = total_nanos % NANOS_PER_SECOND;
+        return Ok(whole_seconds as f64 + signed_remainder_nanos as f64 / NANOS_PER_SECOND as f64);
+    }
+
+    let delta_days = i128::from(epoch.days)
+        .checked_sub(i128::from(J2000_TDB_MJD_DAY))
+        .ok_or_else(|| {
+            SchemaError::InvalidRecordBatch("TDB day delta is outside the ET range".to_string())
+        })?;
+    let total_nanos = delta_days
+        .checked_mul(i128::from(NANOS_PER_DAY))
+        .and_then(|value| value.checked_add(i128::from(delta_nanos)))
+        .ok_or_else(|| {
+            SchemaError::InvalidRecordBatch("TDB epoch is outside the ET range".to_string())
+        })?;
+    let nanos_per_second = i128::from(NANOS_PER_SECOND);
+    let whole_seconds = total_nanos / nanos_per_second;
+    let signed_remainder_nanos = total_nanos % nanos_per_second;
+    Ok(whole_seconds as f64 + signed_remainder_nanos as f64 / NANOS_PER_SECOND as f64)
+}
+
 impl TimeArray {
     pub fn mjd_values(&self) -> Vec<f64> {
         self.epochs.iter().map(|epoch| epoch.mjd()).collect()
@@ -163,11 +201,7 @@ impl TimeArray {
                 self.scale.as_str()
             )));
         }
-        Ok(self
-            .epochs
-            .iter()
-            .map(|epoch| (epoch.mjd() - J2000_TDB_MJD) * SECONDS_PER_DAY)
-            .collect())
+        self.epochs.iter().map(tdb_epoch_et_seconds).collect()
     }
 
     fn rescale_correction_nanos(&self, new_scale: TimeScale) -> SchemaResult<Vec<i64>> {
@@ -718,7 +752,38 @@ mod tests {
     }
 
     #[test]
-    fn tdb_et_seconds_preserves_python_fixture() {
+    fn tdb_et_seconds_handles_j2000_edges_and_epoch_range() {
+        let times = TimeArray::from_parts(
+            TimeScale::Tdb,
+            vec![51_543, 51_544, 51_544, 51_544, 51_545],
+            vec![
+                NANOS_PER_DAY - 1,
+                0,
+                J2000_TDB_NANOS - 1,
+                J2000_TDB_NANOS,
+                0,
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            times.tdb_et_seconds().unwrap(),
+            vec![-43_200.000_000_001, -43_200.0, -1.0e-9, 0.0, 43_200.0]
+        );
+
+        let range = TimeArray::from_parts(
+            TimeScale::Tdb,
+            vec![i64::MIN, i64::MAX],
+            vec![0, NANOS_PER_DAY - 1],
+        )
+        .unwrap()
+        .tdb_et_seconds()
+        .unwrap();
+        assert!(range[0].is_finite() && range[0].is_sign_negative());
+        assert!(range[1].is_finite() && range[1].is_sign_positive());
+    }
+
+    #[test]
+    fn tdb_et_seconds_replaces_only_legacy_mjd_projection_values() {
         let fixture = fixture();
         let tdb_cases = fixture
             .get("tdb_et_cases")
@@ -728,21 +793,39 @@ mod tests {
             .expect("tdb_et_cases must contain tdb payload");
         let days = i64_array(tdb.get("days").expect("tdb payload must contain days"));
         let nanos = i64_array(tdb.get("nanos").expect("tdb payload must contain nanos"));
-        let expected = f64_array(
+        let legacy_mjd_projection = f64_array(
             tdb_cases
                 .get("et_seconds")
                 .expect("tdb_et_cases must contain et_seconds"),
         );
+        let exact_split_expected = vec![
+            -470_663_945.815_198,
+            -43_136.816_087_164,
+            64.183_927_317,
+            730_600_565.974_316_1,
+            189_345_663.183_925_63,
+            189_345_664.183_925_63,
+            189_345_665.183_925_63,
+            284_040_064.183_932_07,
+            284_040_065.183_932_07,
+            284_040_066.183_932_07,
+            394_372_865.184_105_16,
+            394_372_866.184_105_16,
+            394_372_867.184_105_16,
+            488_980_866.184_127,
+            488_980_867.184_127,
+            488_980_868.184_127,
+            536_500_867.183_929_8,
+            536_500_868.183_929_8,
+            536_500_869.183_929_8,
+        ];
 
         let times = TimeArray::from_parts(TimeScale::Tdb, days, nanos).unwrap();
         let actual = times.tdb_et_seconds().unwrap();
-        assert_eq!(actual.len(), expected.len());
-        for (actual, expected) in actual.iter().zip(expected.iter()) {
-            let delta = (actual - expected).abs();
-            assert!(
-                delta <= 1.0e-7,
-                "ET fixture mismatch: actual={actual}, expected={expected}, delta={delta}"
-            );
-        }
+        assert_eq!(actual, exact_split_expected);
+        assert!(actual
+            .iter()
+            .zip(legacy_mjd_projection)
+            .any(|(split, legacy)| split.to_bits() != legacy.to_bits()));
     }
 }
