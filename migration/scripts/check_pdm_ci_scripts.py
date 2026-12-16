@@ -34,6 +34,35 @@ EXPECTED_MANYLINUX_TARGETS = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
 ]
+EXPECTED_RELEASE_JOB_LINES = [
+    "  artifact-acceptance:",
+    "  extended-coverage:",
+]
+EXPECTED_EXTENDED_COVERAGE_HEADER = """\
+  extended-coverage:
+    name: Slow fixtures and live service integrations
+    if: ${{ inputs.run_extended_coverage }}
+    needs: artifact-acceptance
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+"""
+EXPECTED_ZIG_INSTALL_STEP = """\
+      - name: Install audited adam-core wheel builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          ziglang_wheelhouse="$RUNNER_TEMP/ziglang-wheel"
+          rm -rf "$ziglang_wheelhouse"
+          mkdir -p "$ziglang_wheelhouse"
+          python -m pip download --isolated --no-deps --only-binary=:all: --dest "$ziglang_wheelhouse" "ziglang==0.17.0"
+          python migration/scripts/verify_ziglang_build_tool.py "$ziglang_wheelhouse"
+          python -m pip install "maturin==1.15.0" "packaging==25.0"
+          ziglang_wheels=("$ziglang_wheelhouse"/ziglang-*.whl)
+          test "${#ziglang_wheels[@]}" = 1
+          python -m pip install --isolated --no-deps --no-index \\
+            "${ziglang_wheels[0]}"
+"""
 PDM_WHEEL_SCRIPTS = {
     "wheel-build",
     "rust-build",
@@ -584,7 +613,23 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
         return failures + ["release candidate wheel workflow is missing"]
 
     text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-    header = text.split("\njobs:", 1)[0]
+    header, jobs_separator, jobs_text = text.partition("\njobs:\n")
+    if not jobs_separator:
+        failures.append("release workflow must define its top-level jobs mapping")
+    else:
+        top_level_job_lines = [
+            line
+            for line in jobs_text.splitlines()
+            if line.startswith("  ")
+            and not line.startswith("   ")
+            and line.strip()
+            and not line.lstrip().startswith("#")
+        ]
+        if top_level_job_lines != EXPECTED_RELEASE_JOB_LINES:
+            failures.append(
+                "release workflow jobs must be exactly artifact-acceptance and "
+                f"extended-coverage: found sibling lines {top_level_job_lines!r}"
+            )
     expected_release_env = (
         '  ADAM_CORE_RELEASE_BUILD: "1"',
         "  ADAM_CORE_BUILD_COMMIT: ${{ github.sha }}",
@@ -609,6 +654,24 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
                 "Core release acceptance must not own downstream Assist work: "
                 f"found {forbidden!r}"
             )
+    extended_input_marker = "      run_extended_coverage:\n"
+    if header.count(extended_input_marker) != 1:
+        failures.append("release workflow must declare one run_extended_coverage input")
+    else:
+        extended_input = header.split(extended_input_marker, 1)[1].split(
+            "\n\npermissions:", 1
+        )[0]
+        for declaration in (
+            "        required: false",
+            "        type: boolean",
+            "        default: false",
+        ):
+            if extended_input.count(declaration) != 1:
+                failures.append(
+                    "extended coverage dispatch input must be an optional boolean "
+                    f"defaulting false: missing {declaration!r}"
+                )
+
     artifact_marker = "\n  artifact-acceptance:\n"
     extended_marker = "\n  extended-coverage:\n"
     if text.count(artifact_marker) != 1 or text.count(extended_marker) != 1:
@@ -703,6 +766,11 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
 
         extended_coverage = text.split(extended_marker, 1)[1]
         extended_header, separator, _ = extended_coverage.partition("\n    steps:\n")
+        actual_extended_header = "  extended-coverage:\n" + extended_header + separator
+        if actual_extended_header != EXPECTED_EXTENDED_COVERAGE_HEADER:
+            failures.append(
+                "extended coverage header must equal the exact reviewed block"
+            )
         if not separator:
             failures.append("extended coverage must retain its steps")
         if "continue-on-error:" in artifact_acceptance:
@@ -714,7 +782,6 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
             failures.append("only extended coverage may be non-gating at the job level")
         if extended_header.count("    needs: artifact-acceptance") != 1:
             failures.append("extended coverage must depend on artifact acceptance")
-
         safe_install = (
             "env -u ADAM_CORE_RELEASE_BUILD -u ADAM_CORE_BUILD_COMMIT "
             "pdm install -G test"
@@ -761,6 +828,69 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
                 failures.append(
                     f"release workflow must install {tool!r} before its first build"
                 )
+        install_text = text[install_offset:builder_offset]
+        install_step_start = text.rfind("      - name: ", 0, install_offset + 1)
+        install_step_end = text.find(
+            "\n\n      - name: Build adam-core manylinux wheel (attested wrapper)",
+            install_offset,
+        )
+        actual_install_step = (
+            text[install_step_start:install_step_end]
+            if install_step_start >= 0 and install_step_end >= 0
+            else ""
+        )
+        if actual_install_step != EXPECTED_ZIG_INSTALL_STEP.rstrip("\n"):
+            failures.append("Zig install step must equal the exact reviewed block")
+        normalized_install = " ".join(install_text.split())
+        download_guard = (
+            "python -m pip download --isolated --no-deps --only-binary=:all:"
+        )
+        if normalized_install.count(download_guard) != 1:
+            failures.append(
+                "release workflow must download the exact Zig wheel before "
+                f"verification: missing {download_guard!r}"
+            )
+
+        install_lines = install_text.splitlines()
+        verifier_command = (
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"'
+        )
+        verifier_lines = [
+            line for line in install_lines if "verify_ziglang_build_tool.py" in line
+        ]
+        if verifier_lines != [verifier_command]:
+            failures.append(
+                "release workflow must run the exact Zig verifier command once "
+                "with no suffix"
+            )
+
+        offline_install_command = (
+            "          python -m pip install --isolated --no-deps --no-index \\"
+        )
+        offline_install_argument = '            "${ziglang_wheels[0]}"'
+        if install_lines.count(offline_install_command) != 1:
+            failures.append(
+                "release workflow must install the verified Zig wheel offline "
+                "with the exact command"
+            )
+        else:
+            offline_index = install_lines.index(offline_install_command)
+            if (
+                offline_index + 1 >= len(install_lines)
+                or install_lines[offline_index + 1] != offline_install_argument
+            ):
+                failures.append(
+                    "release workflow offline Zig install must use the sole "
+                    "verified wheel argument"
+                )
+            if verifier_lines == [verifier_command]:
+                verifier_index = install_lines.index(verifier_command)
+                if verifier_index >= offline_index:
+                    failures.append(
+                        "release workflow must run the exact Zig verifier before "
+                        "the verified offline install"
+                    )
     for target in EXPECTED_MANYLINUX_TARGETS:
         if f"target: {target}" not in text:
             failures.append(f"release workflow is missing exact Rust target {target}")
@@ -883,9 +1013,9 @@ def _tier1_exact_ref_failures() -> list[str]:
         '[[ "$ADAM_ASSIST_REF" =~ ^[0-9a-f]{40}$ ]]',
         'test "$(git -C dependent rev-parse HEAD)" = "$ADAM_ASSIST_REF"',
         "Validate requested dependent revision syntax",
-        "Verify dependent declares Core 0.8 compatibility",
+        "Verify dependent declares Core 0.9 compatibility",
         "pdm run python - <<'PY'",
-        'Version("0.8.0") in core[0].specifier',
+        'Version("0.9.0rc1") in core[0].specifier',
     ):
         if required not in text:
             failures.append(f"Tier-1 exact-ref workflow is missing {required!r}")
@@ -901,7 +1031,7 @@ def _tier1_exact_ref_failures() -> list[str]:
         "syntax": "Validate requested dependent revision syntax",
         "checkout": "Checkout requested dependent revision",
         "revision": "Verify exact dependent revision",
-        "metadata": "Verify dependent declares Core 0.8 compatibility",
+        "metadata": "Verify dependent declares Core 0.9 compatibility",
     }
     positions = {key: text.find(value) for key, value in step_names.items()}
     if all(position >= 0 for position in positions.values()):

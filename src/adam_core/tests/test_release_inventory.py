@@ -28,7 +28,10 @@ def _git(repo: Path, *args: str) -> str:
 def test_native_artifact_build_identity_is_exact_clean_head() -> None:
     native = importlib.import_module("adam_core._rust_native")
     root = Path(__file__).resolve().parents[3]
-    assert native.build_identity() == ("0.8.0", _git(root, "rev-parse", "HEAD"))
+    assert native.build_identity() == (
+        "0.9.0-rc.1",
+        _git(root, "rev-parse", "HEAD"),
+    )
 
 
 def _inventory_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:

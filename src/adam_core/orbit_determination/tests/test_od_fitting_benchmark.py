@@ -55,20 +55,20 @@ def test_od_benchmark_artifact_binds_build_provider_and_timing_policy(
     monkeypatch.setattr(
         benchmark._rust_native,
         "build_identity",
-        lambda: ("0.8.0", "a" * 40),
+        lambda: ("0.9.0-rc.1", "a" * 40),
     )
     monkeypatch.setattr(
         benchmark._rust_native,
         "native_provider_metadata",
         lambda propagator, settings: {
             "name": "adam_core.two_body",
-            "version": "0.8.0",
+            "version": "0.9.0-rc.1",
             "configuration_fingerprint": "b" * 64,
             "data_fingerprint": "c" * 64,
         },
     )
-    monkeypatch.setattr(benchmark.adam_core, "__version__", "0.8.0")
-    monkeypatch.setattr(benchmark.metadata, "version", lambda name: "0.8.0")
+    monkeypatch.setattr(benchmark.adam_core, "__version__", "0.9.0rc1")
+    monkeypatch.setattr(benchmark.metadata, "version", lambda name: "0.9.0rc1")
     monkeypatch.setattr(
         benchmark,
         "_installed_artifact_identity",
@@ -170,9 +170,9 @@ def test_od_benchmark_rejects_identity_mismatch_before_work(
     monkeypatch.setattr(
         benchmark._rust_native,
         "build_identity",
-        lambda: ("0.8.0", "a" * 40),
+        lambda: ("0.9.0-rc.1", "a" * 40),
     )
-    monkeypatch.setattr(benchmark.adam_core, "__version__", "0.8.0")
+    monkeypatch.setattr(benchmark.adam_core, "__version__", "0.9.0rc1")
     monkeypatch.setattr(benchmark.metadata, "version", lambda name: "9.9.9")
     monkeypatch.setattr(
         benchmark._rust_native,
@@ -186,3 +186,18 @@ def test_od_benchmark_rejects_identity_mismatch_before_work(
     with pytest.raises(RuntimeError, match="versions disagree"):
         benchmark.main(["--quick", "--output", str(tmp_path / "no.json")])
     assert not called
+
+
+def test_od_benchmark_rejects_native_prerelease_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        benchmark._rust_native,
+        "build_identity",
+        lambda: ("0.9.0-rc.2", "a" * 40),
+    )
+    monkeypatch.setattr(benchmark.adam_core, "__version__", "0.9.0rc1")
+    monkeypatch.setattr(benchmark.metadata, "version", lambda name: "0.9.0rc1")
+
+    with pytest.raises(RuntimeError, match="versions disagree"):
+        benchmark._validated_identity()

@@ -38,6 +38,8 @@ SPEC.loader.exec_module(MODULE)
         ("0.6.0", "0.6.0"),
         ("0.7.0", "0.7.0"),
         ("0.8.0", "0.8.0"),
+        ("0.8.1-rc.2", "0.8.1rc2"),
+        ("0.9.0-rc.1", "0.9.0rc1"),
     ],
 )
 def test_cargo_version_to_pep440(cargo: str, python: str) -> None:
@@ -57,10 +59,10 @@ def test_python_tag_validation_uses_the_python_release_line() -> None:
     assert MODULE._python_version_tag_glob("0.8.0") == "v0.8.*"
 
 
-def test_stable_release_versions_align_python_and_public_rust_crates() -> None:
-    verify_preview_versions.verify(ROOT, "0.8.0", "0.8.0", "stable")
-    with pytest.raises(ValueError, match="not a prerelease"):
-        verify_preview_versions.verify(ROOT, "0.8.0", "0.8.0", "preview")
+def test_preview_release_versions_align_python_and_public_rust_crates() -> None:
+    verify_preview_versions.verify(ROOT, "0.9.0rc1", "0.9.0-rc.1", "preview")
+    with pytest.raises(ValueError, match="stable version is a prerelease"):
+        verify_preview_versions.verify(ROOT, "0.9.0rc1", "0.9.0-rc.1", "stable")
 
 
 def test_runtime_versions_must_match_distribution_metadata() -> None:
@@ -91,7 +93,7 @@ def test_release_matrix_generates_and_inspects_runtime_version() -> None:
     assert "ADAM_ASSIST_REF" not in workflow
     assert "adam-assist" not in workflow
     assert "adam_assist" not in workflow
-    assert 'PYTHON_PREVIEW_VERSION: "0.8.0"' in workflow
+    assert 'PYTHON_PREVIEW_VERSION: "0.9.0rc1"' in workflow
     assert workflow.count('python-version: ["3.11", "3.12", "3.13", "3.14"]') == 1
     assert workflow.count("Run Core wheel acceptance") == 1
     assert "Run CPython 3.14 Core-only wheel acceptance" not in workflow
@@ -111,10 +113,16 @@ def test_release_matrix_generates_and_inspects_runtime_version() -> None:
     )[0]
     extended_coverage = workflow.split("  extended-coverage:", 1)[1]
     extended_header = extended_coverage.split("\n    steps:", 1)[0]
+    trigger = workflow.split("\npermissions:", 1)[0]
+    extended_input = trigger.split("      run_extended_coverage:\n", 1)[1]
+    assert extended_input.count("        required: false") == 1
+    assert extended_input.count("        type: boolean") == 1
+    assert extended_input.count("        default: false") == 1
     assert "continue-on-error:" not in artifact_acceptance
     assert workflow.count("continue-on-error:") == 1
     assert extended_header.count("    continue-on-error: true") == 1
     assert extended_header.count("    needs: artifact-acceptance") == 1
+    assert extended_header.count("    if: ${{ inputs.run_extended_coverage }}") == 1
     assert "adam-assist" not in extended_coverage
     assert "adam_assist" not in extended_coverage
     assert "assist-rust-develop" not in extended_coverage
@@ -406,6 +414,15 @@ def test_release_policy_rejects_artifact_or_extended_install_env_mutation(
         ),
         ("    needs: artifact-acceptance", "    needs: lint"),
         (
+            "    if: ${{ inputs.run_extended_coverage }}",
+            "    if: ${{ always() }}",
+        ),
+        (
+            "    if: ${{ inputs.run_extended_coverage }}",
+            "    if: ${{ inputs.run_extended_coverage }} || true",
+        ),
+        ("        default: false", "        default: true"),
+        (
             "cargo test -p adam_core_rs_kernel_data -- --ignored",
             "cargo test -p adam_core_rs_kernel_data",
         ),
@@ -443,9 +460,207 @@ def test_release_policy_rejects_extended_coverage_boundary_mutation(
         "hard gating" in failure
         or "non-gating" in failure
         or "depend on artifact acceptance" in failure
+        or "dispatch input" in failure
+        or "dispatch condition" in failure
+        or "exact reviewed block" in failure
         or "retain slow/live check" in failure
         for failure in failures
     )
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (
+            'python migration/scripts/verify_ziglang_build_tool.py "$ziglang_wheelhouse"',
+            'echo "$ziglang_wheelhouse"',
+        ),
+        (
+            'python migration/scripts/verify_ziglang_build_tool.py "$ziglang_wheelhouse"',
+            'python migration/scripts/verify_ziglang_build_tool.py "$ziglang_wheelhouse" || true',
+        ),
+        (
+            "python -m pip install --isolated --no-deps --no-index",
+            "python -m pip install --isolated --no-deps",
+        ),
+        ('"ziglang==0.17.0"', '"ziglang==0.17.1"'),
+    ],
+)
+def test_release_policy_rejects_zig_builder_provenance_mutation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_release_failures(tmp_path, monkeypatch, original, replacement)
+    assert any(
+        "exact build tool" in failure
+        or "exact Zig verifier" in failure
+        or "verified Zig wheel offline" in failure
+        for failure in failures
+    )
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (
+            "    if: ${{ inputs.run_extended_coverage }}\n",
+            "    if: ${{ inputs.run_extended_coverage }}\n      || true\n",
+        ),
+        (
+            "    name: Slow fixtures and live service integrations\n"
+            "    if: ${{ inputs.run_extended_coverage }}\n",
+            '    name: "Slow fixtures and live service integrations\n'
+            "    if: ${{ inputs.run_extended_coverage }}\n"
+            '    "\n',
+        ),
+        (
+            "    if: ${{ inputs.run_extended_coverage }}",
+            "    if: ${{ inputs.run_extended_coverage }}  # gate",
+        ),
+    ],
+)
+def test_release_policy_rejects_nonliteral_extended_header(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_release_failures(tmp_path, monkeypatch, original, replacement)
+
+    assert "extended coverage header must equal the exact reviewed block" in failures
+
+
+@pytest.mark.parametrize(
+    "extra_job",
+    [
+        "\n  live-alt:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - run: echo inert\n",
+        '\n  "live-alt":\n    runs-on: ubuntu-latest\n    steps:\n'
+        "      - run: echo inert\n",
+        "\n  live-alt: {runs-on: ubuntu-latest, steps: [{run: echo inert}]}\n",
+        '\n  "live-alt": {runs-on: ubuntu-latest, steps: [{run: echo inert}]}\n',
+        "\n  live-alt: &inert\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - run: echo inert\n",
+        "\n  ? live-alt\n  : {runs-on: ubuntu-latest, " "steps: [{run: echo inert}]}\n",
+        "\n  live-alt: !!map\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - run: echo inert\n",
+    ],
+)
+def test_release_policy_rejects_unexpected_top_level_job_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_job: str
+) -> None:
+    final_run_line = (
+        "            src/adam_core/orbits/query/tests/test_query_clients_live.py\n"
+    )
+    failures = _mutated_release_failures(
+        tmp_path,
+        monkeypatch,
+        final_run_line,
+        final_run_line + extra_job,
+    )
+
+    assert any("workflow jobs must be exactly" in failure for failure in failures)
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"',
+            "          set +e\n"
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"',
+        ),
+        (
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"',
+            "          if false; then\n"
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"\n'
+            "          fi",
+        ),
+        (
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"',
+            "          (\n"
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"\n'
+            "          ) || true",
+        ),
+        (
+            "          python -m pip download --isolated --no-deps "
+            '--only-binary=:all: --dest "$ziglang_wheelhouse" '
+            '"ziglang==0.17.0"',
+            "          python -m pip download --isolated --no-deps "
+            '--only-binary=:all: --dest "$ziglang_wheelhouse" '
+            '"ziglang==0.17.0" ||',
+        ),
+        (
+            "          python -m pip install --isolated --no-deps --no-index \\\n"
+            '            "${ziglang_wheels[0]}"',
+            "          python -m pip install --isolated --no-deps --no-index \\\n"
+            '            "${ziglang_wheels[0]}"\n'
+            "          python -m pip install --force-reinstall --no-deps "
+            '"ziglang==0.17.0.post0"',
+        ),
+        (
+            '          ziglang_wheels=("$ziglang_wheelhouse"/ziglang-*.whl)',
+            '          ziglang_wheels=("$RUNNER_TEMP"/other/ziglang-*.whl)',
+        ),
+        (
+            "          python -m pip download --isolated --no-deps "
+            '--only-binary=:all: --dest "$ziglang_wheelhouse" '
+            '"ziglang==0.17.0"\n'
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"',
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"\n'
+            "          python -m pip download --isolated --no-deps "
+            '--only-binary=:all: --dest "$ziglang_wheelhouse" '
+            '"ziglang==0.17.0"',
+        ),
+    ],
+)
+def test_release_policy_rejects_nonliteral_zig_install_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_release_failures(tmp_path, monkeypatch, original, replacement)
+
+    assert "Zig install step must equal the exact reviewed block" in failures
+
+
+def test_release_policy_requires_zig_verification_before_offline_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow = (
+        ROOT / ".github/workflows/release-candidate-wheel-matrix.yml"
+    ).read_text()
+    verifier = (
+        "          python migration/scripts/verify_ziglang_build_tool.py "
+        '"$ziglang_wheelhouse"\n'
+    )
+    install = (
+        "          python -m pip install --isolated --no-deps --no-index \\\n"
+        '            "${ziglang_wheels[0]}"\n'
+    )
+    assert workflow.count(verifier) == 1
+    assert workflow.count(install) == 1
+    mutated = workflow.replace(verifier, "", 1).replace(install, install + verifier, 1)
+    path = tmp_path / "release-candidate-wheel-matrix.yml"
+    path.write_text(mutated)
+    monkeypatch.setattr(check_pdm_ci_scripts, "RELEASE_WORKFLOW", path)
+    with (ROOT / "pyproject.toml").open("rb") as source:
+        project = tomllib.load(source)
+
+    failures = check_pdm_ci_scripts._release_workflow_failures(project)
+
+    assert any("verifier before" in failure for failure in failures)
 
 
 def test_release_builder_uses_declared_exact_tools_and_supported_targets() -> None:
@@ -497,6 +712,16 @@ def test_release_builder_uses_declared_exact_tools_and_supported_targets() -> No
     for tool in expected_tools:
         assert workflow.count(f'"{tool}"') == 1
         assert install_step < workflow.index(f'"{tool}"') < builder
+    normalized_install = " ".join(workflow[install_step:builder].split())
+    assert (
+        "python -m pip download --isolated --no-deps --only-binary=:all: "
+        '--dest "$ziglang_wheelhouse" "ziglang==0.17.0"' in normalized_install
+    )
+    assert (
+        "python migration/scripts/verify_ziglang_build_tool.py "
+        '"$ziglang_wheelhouse"' in normalized_install
+    )
+    assert "python -m pip install --isolated --no-deps --no-index" in normalized_install
     assert "--only-binary=:all: packaging" not in workflow
     expected_cells = {
         "manylinux-x86_64": (
@@ -600,6 +825,16 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
     }
 
     workflow = (ROOT / ".github/workflows/rust-crate-release-candidate.yml").read_text()
+    assert 'PYTHON_PREVIEW_VERSION: "0.9.0rc1"' in workflow
+    assert 'RUST_PREVIEW_VERSION: "0.9.0-rc.1"' in workflow
+    assert workflow.count("--channel preview") == 2
+    assert "--channel stable" not in workflow
+    assert workflow.count("publish_crate_archives.py") == 1
+    assert "--execute" not in workflow
+    assert "CARGO_REGISTRY_TOKEN" not in workflow
+    assert "environment:" not in workflow
+    assert "id-token:" not in workflow
+    assert "permissions:\n  contents: read" in workflow
     assert "Verify clean no-lock Rust 1.87 consumer resolution" in workflow
     assert 'test ! -e "$consumer/Cargo.lock"' in workflow
     assert 'rustc --version | grep -F "rustc 1.87.0"' in workflow
@@ -1188,7 +1423,7 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     checkout_name = "Checkout requested dependent revision"
     revision_name = "Verify exact dependent revision"
     install_name = "Install test and exact build dependencies"
-    metadata_name = "Verify dependent declares Core 0.8 compatibility"
+    metadata_name = "Verify dependent declares Core 0.9 compatibility"
     assert (
         tier1.index(syntax_name)
         < tier1.index(checkout_name)
@@ -1200,7 +1435,7 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     metadata_block = tier1[metadata_start:metadata_end]
     assert "pdm run python - <<'PY'" in metadata_block
     assert "\n          python - <<'PY'" not in metadata_block
-    assert 'Version("0.8.0") in core[0].specifier' in metadata_block
+    assert 'Version("0.9.0rc1") in core[0].specifier' in metadata_block
     assert "dependent/pyproject.toml" in metadata_block
     assert "adam-assist" not in normal_ci
     assert "adam_assist" not in normal_ci
@@ -1231,7 +1466,9 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     assert "Verify Core test environment candidate installations" in tier1
     assert 'test_python="$(pdm info --python)"' in tier1
     assert (
-        tier1.count('assert version("adam-core") == adam_core.__version__ == "0.8.0"')
+        tier1.count(
+            'assert version("adam-core") == adam_core.__version__ == "0.9.0rc1"'
+        )
         == 2
     )
     assert tier1.count('assert version("adam-assist") == assist_version') == 2
@@ -1276,7 +1513,7 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     assert "Prepare compatible ASSIST lock for Core candidate" not in release_matrix
     assert helper_command not in release_matrix
     assert "[patch.crates-io]" not in release_matrix
-    assert 'version("adam-core") == adam_core.__version__ == "0.8.0"' in tier1
+    assert 'version("adam-core") == adam_core.__version__ == "0.9.0rc1"' in tier1
 
     coords_manifest = (ROOT / "rust/adam_core_rs_coords/Cargo.toml").read_text()
     native_module = (ROOT / "rust/adam_core_py/src/lib.rs").read_text()
