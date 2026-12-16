@@ -105,6 +105,13 @@ def test_release_matrix_generates_and_inspects_runtime_version() -> None:
     assert "python - <<" not in workflow
 
     header = workflow.split("\njobs:", 1)[0]
+    assert header == check_pdm_ci_scripts.EXPECTED_RELEASE_WORKFLOW_HEADER
+    assert (
+        check_pdm_ci_scripts._nonpublishing_workflow_security_failures(
+            "release workflow", workflow
+        )
+        == []
+    )
     assert header.count('  ADAM_CORE_RELEASE_BUILD: "1"') == 1
     assert header.count("  ADAM_CORE_BUILD_COMMIT: ${{ github.sha }}") == 1
 
@@ -156,6 +163,117 @@ def _mutated_release_failures(
     with (ROOT / "pyproject.toml").open("rb") as source:
         project = tomllib.load(source)
     return check_pdm_ci_scripts._release_workflow_failures(project)
+
+
+def _mutated_rust_crate_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> list[str]:
+    workflow = (ROOT / ".github/workflows/rust-crate-release-candidate.yml").read_text()
+    assert workflow.count(original) == 1
+    path = tmp_path / "rust-crate-release-candidate.yml"
+    path.write_text(workflow.replace(original, replacement, 1))
+    monkeypatch.setattr(check_pdm_ci_scripts, "RUST_CRATE_WORKFLOW", path)
+    return check_pdm_ci_scripts._rust_msrv_dependency_failures()
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (
+            "on:\n  workflow_dispatch:\n",
+            'on:\n  push:\n    branches: ["candidate/**"]\n  workflow_dispatch:\n',
+        ),
+        (
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  pull_request:\n  workflow_dispatch:\n",
+        ),
+        (
+            "on:\n  workflow_dispatch:\n",
+            'on:\n  schedule:\n    - cron: "0 3 * * *"\n  workflow_dispatch:\n',
+        ),
+        (
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  push:\n",
+        ),
+        (
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: write\n",
+        ),
+        (
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: read\n  id-token: write\n",
+        ),
+        (
+            '  ADAM_CORE_RELEASE_BUILD: "1"\n',
+            '  ADAM_CORE_RELEASE_BUILD: "1"\n'
+            "  TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}\n",
+        ),
+        (
+            "  artifact-acceptance:\n",
+            "  artifact-acceptance:\n" "    permissions:\n" "      contents: write\n",
+        ),
+        (
+            "  artifact-acceptance:\n",
+            "  artifact-acceptance:\n" "    environment: release\n",
+        ),
+    ],
+)
+def test_release_policy_rejects_trigger_permission_or_secret_escalation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_release_failures(tmp_path, monkeypatch, original, replacement)
+
+    assert failures
+    assert any(
+        "exact audited dispatch-only/read-only block" in failure
+        or "must have exactly one top-level permissions block" in failure
+        or "must not request" in failure
+        for failure in failures
+    )
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (
+            'branches: ["rust-migration-*", "release/adam-core-*"]',
+            'branches: ["rust-migration-*", "release/adam-core-*", "candidate/**"]',
+        ),
+        (
+            "  package-and-test:\n",
+            "  package-and-test:\n" "    permissions:\n" "      id-token: write\n",
+        ),
+        (
+            "  package-and-test:\n",
+            "  package-and-test:\n"
+            "    env:\n"
+            "      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}\n",
+        ),
+    ],
+)
+def test_crate_policy_rejects_trigger_permission_or_secret_escalation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_rust_crate_failures(
+        tmp_path, monkeypatch, original, replacement
+    )
+
+    assert failures
+    assert any(
+        "exact audited trigger/branch/read-only block" in failure
+        or "must have exactly one top-level permissions block" in failure
+        or "must not request" in failure
+        for failure in failures
+    )
 
 
 @pytest.mark.parametrize(
@@ -825,6 +943,14 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
     }
 
     workflow = (ROOT / ".github/workflows/rust-crate-release-candidate.yml").read_text()
+    header = workflow.split("\njobs:", 1)[0]
+    assert header == check_pdm_ci_scripts.EXPECTED_RUST_CRATE_WORKFLOW_HEADER
+    assert (
+        check_pdm_ci_scripts._nonpublishing_workflow_security_failures(
+            "Rust crate workflow", workflow
+        )
+        == []
+    )
     assert 'PYTHON_PREVIEW_VERSION: "0.9.0rc1"' in workflow
     assert 'RUST_PREVIEW_VERSION: "0.9.0-rc.1"' in workflow
     assert workflow.count("--channel preview") == 2

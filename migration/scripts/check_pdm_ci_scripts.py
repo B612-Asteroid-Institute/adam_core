@@ -38,6 +38,55 @@ EXPECTED_RELEASE_JOB_LINES = [
     "  artifact-acceptance:",
     "  extended-coverage:",
 ]
+EXPECTED_RELEASE_WORKFLOW_HEADER = """\
+name: Release candidate wheel matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_extended_coverage:
+        description: Run slow fixtures and live provider integrations
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-candidate-wheel-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_ONLY_BINARY: ":all:"
+  PYTHON_PREVIEW_VERSION: "0.9.0rc1"
+  ADAM_CORE_RELEASE_BUILD: "1"
+  ADAM_CORE_BUILD_COMMIT: ${{ github.sha }}
+"""
+EXPECTED_RUST_CRATE_WORKFLOW_HEADER = """\
+name: Rust crate release candidate
+
+on:
+  # Exact publication provenance requires a candidate artifact whose run SHA
+  # equals the final release commit, even when that commit only adjusts release
+  # documentation or publication guards.
+  push:
+    branches: ["rust-migration-*", "release/adam-core-*"]
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust/**"
+      - ".github/workflows/rust-crate-*.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_PREVIEW_VERSION: "0.9.0rc1"
+  RUST_PREVIEW_VERSION: "0.9.0-rc.1"
+"""
 EXPECTED_EXTENDED_COVERAGE_HEADER = """\
   extended-coverage:
     name: Slow fixtures and live service integrations
@@ -601,6 +650,27 @@ def _release_artifact_steps(artifact_acceptance: str) -> list[dict[str, str]]:
     return steps
 
 
+def _nonpublishing_workflow_security_failures(label: str, text: str) -> list[str]:
+    failures: list[str] = []
+    permission_lines = re.findall(r"(?m)^[ \t]*permissions\s*:", text)
+    if permission_lines != ["permissions:"]:
+        failures.append(f"{label} must have exactly one top-level permissions block")
+    forbidden_patterns = {
+        "GitHub environment": r"(?m)^[ \t]*environment\s*:",
+        "OIDC permission": r"(?m)^[ \t]*id-token\s*:",
+        "Actions secret": r"\bsecrets(?:\.|\[)",
+        "GitHub token": r"\b(?:GITHUB_TOKEN|github\.token)\b",
+        "registry credential": (
+            r"\b(?:CARGO_REGISTRY_TOKEN|TWINE_PASSWORD|PYPI_API_TOKEN|"
+            r"ACTIONS_ID_TOKEN_REQUEST_TOKEN)\b"
+        ),
+    }
+    for capability, pattern in forbidden_patterns.items():
+        if re.search(pattern, text):
+            failures.append(f"{label} must not request {capability}")
+    return failures
+
+
 def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
     failures: list[str] = []
     build_tools = project.get("dependency-groups", {}).get("build")
@@ -614,6 +684,12 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
 
     text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     header, jobs_separator, jobs_text = text.partition("\njobs:\n")
+    if header != EXPECTED_RELEASE_WORKFLOW_HEADER:
+        failures.append(
+            "release workflow header must equal the exact audited "
+            "dispatch-only/read-only block"
+        )
+    failures.extend(_nonpublishing_workflow_security_failures("release workflow", text))
     if not jobs_separator:
         failures.append("release workflow must define its top-level jobs mapping")
     else:
@@ -976,7 +1052,20 @@ def _rust_msrv_dependency_failures() -> list[str]:
             "Cargo.lock retains incompatible optional faer chain: " + ", ".join(leaked)
         )
 
+    if not RUST_CRATE_WORKFLOW.is_file():
+        return failures + ["Rust crate release candidate workflow is missing"]
     workflow = RUST_CRATE_WORKFLOW.read_text(encoding="utf-8")
+    header, jobs_separator, _ = workflow.partition("\njobs:\n")
+    if not jobs_separator:
+        failures.append("Rust crate workflow must define its top-level jobs mapping")
+    if header != EXPECTED_RUST_CRATE_WORKFLOW_HEADER:
+        failures.append(
+            "Rust crate workflow header must equal the exact audited "
+            "trigger/branch/read-only block"
+        )
+    failures.extend(
+        _nonpublishing_workflow_security_failures("Rust crate workflow", workflow)
+    )
     for required in (
         'faer feature "linalg"',
         'faer feature "rayon"',
