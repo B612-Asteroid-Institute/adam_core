@@ -277,6 +277,31 @@ def test_crate_policy_rejects_trigger_permission_or_secret_escalation(
 
 
 @pytest.mark.parametrize(
+    ("snippet", "expected"),
+    [
+        ('"permissions": write-all', "permissions block"),
+        ("'environment': pypi", "GitHub environment"),
+        ('"id-token": write', "OIDC permission"),
+        ("ALL: ${{ toJSON(secrets) }}", "Actions secrets context"),
+        ("secrets: inherit", "Actions secrets context"),
+        ("T: ${{ format('{0}', secrets) }}", "Actions secrets context"),
+        ("GH_TOKEN: ${{ github['token'] }}", "GitHub token"),
+        ('GH_TOKEN: ${{ github["token"] }}', "GitHub token"),
+    ],
+)
+def test_nonpublishing_policy_rejects_quoted_keys_and_whole_context_secrets(
+    snippet: str, expected: str
+) -> None:
+    text = "permissions:\n  contents: read\n" + snippet + "\n"
+
+    failures = check_pdm_ci_scripts._nonpublishing_workflow_security_failures(
+        "test workflow", text
+    )
+
+    assert any(expected in failure for failure in failures)
+
+
+@pytest.mark.parametrize(
     ("step_name", "condition"),
     [
         ("Run Core wheel acceptance", "${{ matrix.python-version != '3.14' }}"),

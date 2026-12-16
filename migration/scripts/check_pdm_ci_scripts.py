@@ -650,16 +650,23 @@ def _release_artifact_steps(artifact_acceptance: str) -> list[dict[str, str]]:
     return steps
 
 
+def _workflow_key_pattern(key: str) -> str:
+    return rf"(?m)^[ \t]*(['\"]?){re.escape(key)}\1\s*:"
+
+
 def _nonpublishing_workflow_security_failures(label: str, text: str) -> list[str]:
     failures: list[str] = []
-    permission_lines = re.findall(r"(?m)^[ \t]*permissions\s*:", text)
-    if permission_lines != ["permissions:"]:
+    permission_quotes = re.findall(_workflow_key_pattern("permissions"), text)
+    if permission_quotes != [""]:
         failures.append(f"{label} must have exactly one top-level permissions block")
     forbidden_patterns = {
-        "GitHub environment": r"(?m)^[ \t]*environment\s*:",
-        "OIDC permission": r"(?m)^[ \t]*id-token\s*:",
-        "Actions secret": r"\bsecrets(?:\.|\[)",
-        "GitHub token": r"\b(?:GITHUB_TOKEN|github\.token)\b",
+        "GitHub environment": _workflow_key_pattern("environment"),
+        "OIDC permission": _workflow_key_pattern("id-token"),
+        "Actions secrets context": r"\bsecrets\b",
+        "GitHub token": (
+            r"\bGITHUB_TOKEN\b|\bgithub\s*"
+            r"(?:\.\s*token\b|\[\s*['\"]token['\"]\s*\])"
+        ),
         "registry credential": (
             r"\b(?:CARGO_REGISTRY_TOKEN|TWINE_PASSWORD|PYPI_API_TOKEN|"
             r"ACTIONS_ID_TOKEN_REQUEST_TOKEN)\b"
