@@ -90,11 +90,14 @@ def test_live_http_gates_are_opt_in_via_documented_env_vars():
         assert "skipif" in source, f"{module} live tests must be opt-in"
 
 
-def test_release_candidate_runs_slow_and_live_integration_gates():
+def test_release_candidate_retains_opt_in_slow_and_live_integration_gates():
     workflow = (
         SRC.parents[1] / ".github/workflows/release-candidate-wheel-matrix.yml"
     ).read_text()
     assert "extended-coverage:" in workflow
+    assert "run_extended_coverage:" in workflow
+    assert "default: false" in workflow
+    assert "if: ${{ inputs.run_extended_coverage }}" in workflow
     assert "cargo test -p adam_core_rs_kernel_data -- --ignored" in workflow
     assert "pdm run test-profile -- src/adam_core" in workflow
     for _, env_var in LIVE_GATES:

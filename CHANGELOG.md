@@ -2,10 +2,23 @@
 
 This file contains notable changes in adam-core
 
-## [Unreleased]
+## [0.9.0] - 2026-12-17
+
+### Changed
+
+- The Python distribution and all six public Rust crates use the coordinated
+  stable `0.9.0` identity after `0.9.0rc1` qualification. The
+  `adam_core_rs_spice` public surface reexports dependency-owned SpiceKit types,
+  including the exhaustive `SpkError`; adopting SpiceKit 0.3.0 therefore
+  requires downstream Rust consumers to requalify exhaustive matches and is
+  not compatible with reusing the published 0.8.0 crate identity. Preparing
+  this stable source identity does not itself authorize publication.
 
 ### Fixed
 
+- Release-wheel acceptance and OD benchmark provenance recognize documented
+  Cargo alpha/beta/RC SemVer as equivalent to the strict normalized PEP 440
+  Python prerelease while continuing to reject malformed or mismatched versions.
 - `Timestamp.from_et` interprets SPICE ephemeris time as TDB seconds past
   J2000, preserving split-date precision and making it the inverse of
   `Timestamp.et` instead of treating seconds since J2000 as an absolute MJD.

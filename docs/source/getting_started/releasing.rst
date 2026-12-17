@@ -23,17 +23,21 @@ musllinux are not current release targets.
 Stable release line
 -------------------
 
-The current published baseline is ``adam-core==0.7.0``, released on
-2026-11-06 as 12 CPython 3.11-3.13 PyPI wheels and six public Rust crates built
-against Arrow 54. Its files, crate versions, and ``v0.7.0`` tag are immutable
-and must not be overwritten, deleted for replacement, or moved. Version 0.8.0
-adds CPython 3.14 and aligns the Python package, the unpublished
-``adam_core_py`` wheel implementation crate, and all six public Rust crates.
-This 0.x minor release is required because public Arrow types move from Arrow 54
-to Arrow 58 and the Rust OD surface has breaking changes. The 0.8.0 changelog
-and expected ``v0.8.0`` tag use the release date 2026-11-10.
+The current published baseline is ``adam-core==0.8.0``, released on
+2026-11-10 as 16 CPython 3.11-3.14 PyPI wheels and six public Rust crates built
+against Arrow 58. Its files, crate versions, and ``v0.8.0`` tag are immutable
+and must not be overwritten, deleted for replacement, or moved. The earlier
+0.7.0 release remains immutable historical provenance.
 
-Once published, 0.8.0 files, versions, and its tag have the same immutable
+Version 0.9.0 aligns the Python package, the unpublished ``adam_core_py`` wheel
+implementation crate, and all six public Rust crates after the reviewed
+0.9.0rc1 qualification. This 0.x minor release is required because the public
+``adam_core_rs_spice`` surface reexports dependency-owned SpiceKit types,
+including exhaustive ``SpkError``, while the combined source adopts exact
+SpiceKit 0.3.0. Reusing the published 0.8.0 identity would conceal that Rust
+compatibility boundary. The expected ``v0.9.0`` tag date is 2026-12-17.
+
+Once published, 0.9.0 files, versions, and its tag have the same immutable
 policy. A correction after publication requires a new version and new tag; a
 publisher must never replace accepted bytes under an existing filename or crate
 version.
@@ -52,6 +56,12 @@ publishers must be provisioned with exact stable-tag deployment policies and
 required reviewers before an irreversible dispatch. Preview environments stay
 separate so stable validation never weakens prerelease-only guards. TestPyPI is
 not available.
+
+Before either stable dispatch, explicit B612 Asteroid Institute release-owner
+approval must bind the exact source commit, ``v0.9.0`` tag, version, successful
+candidate/acceptance run IDs, artifact checksums, and registry destination.
+This local source preparation satisfies none of those approval or protected-
+environment gates.
 
 Manual publisher inputs bind the successful candidate/acceptance run, exact
 version, commit SHA, destination, and explicit confirmation. Collectors verify
@@ -73,17 +83,23 @@ Release order
 Stable promotion remains separately approval-gated and proceeds in dependency
 order:
 
-#. accept the exact 0.8.0 source candidate with aligned Python/Rust versions
-   and stable publication guards;
-#. accept the exact 16-wheel Core matrix with the same Core-owned checks on
-   CPython 3.11-3.14;
-#. publish and verify the aligned six-crate Rust 0.8.0 set in dependency order;
-#. publish and verify the exact Core Python wheel set; and
+#. accept the exact 0.9.0 source candidate with aligned Python/Rust versions,
+   exact internal pins, and stable publication guards;
+#. accept the exact 16-wheel Core matrix from the same commit with the same
+   Core-owned checks on CPython 3.11-3.14;
+#. accept six exact stable crate archives from the same commit and candidate
+   run, then publish and verify them in dependency order;
+#. publish and verify the exact accepted Core Python wheel set; and
 #. run clean no-lock Cargo 1.87/latest-stable and clean pip/current-uv smoke
    tests from registry-only environments.
 
-After Core 0.8 is public, use the manual exact-ref workflow with the reviewed
-Assist candidate. Provider publication and compatibility policy belong to each
-provider's own release process. A tag, GitHub release, protected-environment
-change, crates.io upload, or PyPI upload is a human approval boundary and is
-never performed as part of Core source preparation.
+Tier-1 Assist compatibility remains inactive and manual-only until a separately
+reviewed exact 40-hex commit in ``B612-Asteroid-Institute/adam-assist`` declares
+an unchanged requirement admitting Core 0.9.0. The workflow must verify that
+checkout, both ``pip check`` lanes, installed Core 0.9.0 identity, and the
+integration suite; no pull-request or schedule trigger may be added first.
+Core publication does not depend on running it. Provider publication and
+compatibility policy belong to each provider's own release process. A tag,
+GitHub release, protected-environment change, crates.io upload, or PyPI upload
+is a human approval boundary and is never performed as part of Core source
+preparation.

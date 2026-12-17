@@ -18,8 +18,8 @@ permissions:
   contents: read
 
 env:
-  PYTHON_PREVIEW_VERSION: "0.8.0"
-  RUST_PREVIEW_VERSION: "0.8.0"
+  PYTHON_PREVIEW_VERSION: "0.9.0"
+  RUST_PREVIEW_VERSION: "0.9.0"
 
 jobs:
   package-and-test:
@@ -33,7 +33,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.87.0
         with:
           components: rustfmt, clippy
-      - name: Verify stable versions and exact internal pins
+      - name: Verify preview versions and exact internal pins
         run: |
           python migration/scripts/verify_preview_versions.py \
             --python-version "$PYTHON_PREVIEW_VERSION" \
