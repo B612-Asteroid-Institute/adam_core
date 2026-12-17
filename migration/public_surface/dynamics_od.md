@@ -45,7 +45,7 @@ local paths by semantic slot, marshals tables, and assembles result tables.
 
 ## Rust 0.7 to 0.8 OD API migration
 
-Core 0.8 narrows the advanced one-group numerical surface to
+Core 0.9 retains the advanced one-group numerical surface introduced in 0.8:
 `prepare_observations`, `solve_prepared_iod`, `refine_prepared_orbit`, and
 `PreparedObservations` under `adam_core::od::algorithms`. The first function
 prepares one observation group; the latter two are the renamed focused IOD and

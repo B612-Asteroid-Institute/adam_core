@@ -22,7 +22,7 @@ permissions:
   actions: read
 
 env:
-  RUST_SOURCE_VERSION: "0.9.0"
+  RUST_PREVIEW_VERSION: "0.9.0"
 
 jobs:
   collect-tested-artifacts:
@@ -55,7 +55,7 @@ jobs:
         run: |
           python migration/scripts/verify_preview_versions.py \
             --python-version "${{ inputs.expected_version }}" \
-            --rust-version "$RUST_SOURCE_VERSION" \
+            --rust-version "$RUST_PREVIEW_VERSION" \
             --channel stable
 
       - name: Verify acceptance run provenance and success

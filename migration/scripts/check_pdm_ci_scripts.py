@@ -89,6 +89,93 @@ env:
   PYTHON_PREVIEW_VERSION: "0.9.0"
   RUST_PREVIEW_VERSION: "0.9.0"
 """
+EXPECTED_PYTHON_PUBLISH_WORKFLOW_HEADER = """\
+name: Publish tested adam-core wheels
+
+on:
+  workflow_dispatch:
+    inputs:
+      acceptance_run_id:
+        description: Successful Release candidate wheel matrix run ID for this exact commit
+        required: true
+        type: string
+      expected_version:
+        description: Exact stable PEP 440 version
+        required: true
+        default: 0.9.0
+        type: string
+      confirmation:
+        description: Type "publish adam-core <version> from <sha> to pypi"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RUST_PREVIEW_VERSION: "0.9.0"
+"""
+EXPECTED_RUST_PUBLISH_WORKFLOW_HEADER = """\
+name: Publish tested adam-core Rust crates
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Successful Rust crate release candidate run ID for this exact commit
+        required: true
+        type: string
+      expected_version:
+        description: Exact stable version shared by all six crates
+        required: true
+        default: 0.9.0
+        type: string
+      authentication:
+        description: crates.io OIDC trusted publishing (bootstrap token was revoked after rc.1)
+        required: true
+        default: trusted-publishing
+        type: choice
+        options:
+          - trusted-publishing
+      confirmation:
+        description: Type "publish <version> from <sha> to crates.io"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+env:
+  PYTHON_SOURCE_VERSION: "0.9.0"
+"""
+EXPECTED_PYTHON_PUBLISH_JOB_LINES = [
+    "  collect-tested-artifacts:",
+    "  publish-pypi:",
+]
+EXPECTED_RUST_PUBLISH_JOB_LINES = ["  publish:"]
+EXPECTED_PYTHON_PUBLISH_SECURITY_BLOCK = """\
+  publish-pypi:
+    name: Publish exact stable wheels to PyPI
+    needs: collect-tested-artifacts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/p/adam-core
+    steps:
+"""
+EXPECTED_RUST_PUBLISH_SECURITY_BLOCK = """\
+  publish:
+    runs-on: ubuntu-latest
+    environment: crates-io
+    steps:
+"""
 EXPECTED_EXTENDED_COVERAGE_HEADER = """\
   extended-coverage:
     name: Slow fixtures and live service integrations
@@ -1124,6 +1211,13 @@ def _tier1_exact_ref_failures() -> list[str]:
     ):
         if required not in text:
             failures.append(f"Tier-1 exact-ref workflow is missing {required!r}")
+    installed_identity = (
+        'assert version("adam-core") == adam_core.__version__ == "0.9.0"'
+    )
+    if text.count(installed_identity) != 2:
+        failures.append(
+            "Tier-1 workflow must verify stable Core 0.9.0 identity in both environments"
+        )
     if "c06164a18e8d90d8bf83d7ab58e479dc97e1be41" in text:
         failures.append(
             "Tier-1 workflow must not pin the Core-0.6-only Assist revision"
@@ -1172,6 +1266,51 @@ def _tier1_exact_ref_failures() -> list[str]:
     return failures
 
 
+def _top_level_workflow_job_lines(jobs_text: str) -> list[str]:
+    return [
+        line
+        for line in jobs_text.splitlines()
+        if line.startswith("  ")
+        and not line.startswith("    ")
+        and line.strip()
+        and not line.lstrip().startswith("#")
+    ]
+
+
+def _stable_publisher_security_failures(
+    label: str,
+    text: str,
+    *,
+    expected_permissions: int,
+    expected_environments: int,
+    expected_oidc: int,
+) -> list[str]:
+    failures: list[str] = []
+    for key, expected, description in (
+        ("permissions", expected_permissions, "permissions blocks"),
+        ("environment", expected_environments, "environment blocks"),
+        ("id-token", expected_oidc, "OIDC permissions"),
+    ):
+        matches = re.findall(_workflow_key_pattern(key), text)
+        if matches != [""] * expected:
+            failures.append(
+                f"{label} must have exactly {expected} unquoted {description}"
+            )
+    forbidden_patterns = {
+        "Actions secrets context": r"\bsecrets\b",
+        "static password credential": _workflow_key_pattern("password"),
+        "static-token authentication": r"(?i)\bstatic-token\b",
+        "legacy registry credential": (
+            r"\bPYPI_API_TOKEN\b|\bTWINE_PASSWORD\b|\bCARGO_TOKEN\b|"
+            r"\bGITHUB_TOKEN\b"
+        ),
+    }
+    for description, pattern in forbidden_patterns.items():
+        if re.search(pattern, text):
+            failures.append(f"{label} must not request {description}")
+    return failures
+
+
 def _stable_publication_failures() -> list[str]:
     failures: list[str] = []
     if not PYTHON_PUBLISH_WORKFLOW.is_file():
@@ -1183,72 +1322,128 @@ def _stable_publication_failures() -> list[str]:
 
     python = PYTHON_PUBLISH_WORKFLOW.read_text(encoding="utf-8")
     rust = RUST_PUBLISH_WORKFLOW.read_text(encoding="utf-8")
-    for label, text in (("Python", python), ("Rust", rust)):
-        header, separator, _ = text.partition("\njobs:\n")
+    publisher_contracts = (
+        (
+            "Python",
+            python,
+            EXPECTED_PYTHON_PUBLISH_WORKFLOW_HEADER,
+            EXPECTED_PYTHON_PUBLISH_JOB_LINES,
+            EXPECTED_PYTHON_PUBLISH_SECURITY_BLOCK,
+            2,
+        ),
+        (
+            "Rust",
+            rust,
+            EXPECTED_RUST_PUBLISH_WORKFLOW_HEADER,
+            EXPECTED_RUST_PUBLISH_JOB_LINES,
+            EXPECTED_RUST_PUBLISH_SECURITY_BLOCK,
+            1,
+        ),
+    )
+    for (
+        label,
+        text,
+        expected_header,
+        expected_jobs,
+        security_block,
+        permissions,
+    ) in publisher_contracts:
+        header, separator, jobs_text = text.partition("\njobs:\n")
         if not separator:
             failures.append(f"stable {label} publisher must define jobs")
             continue
-        if header.count("  workflow_dispatch:\n") != 1 or any(
-            trigger in header
-            for trigger in ("\n  push:\n", "\n  pull_request:\n", "\n  schedule:\n")
-        ):
-            failures.append(f"stable {label} publisher must remain manual-only")
+        if header != expected_header:
+            failures.append(
+                f"stable {label} publisher header must equal the exact audited "
+                "manual trigger/inputs/permissions/version block"
+            )
+        job_lines = _top_level_workflow_job_lines(jobs_text)
+        if job_lines != expected_jobs:
+            failures.append(
+                f"stable {label} publisher jobs must equal {expected_jobs!r}; "
+                f"found {job_lines!r}"
+            )
+        if text.count(security_block) != 1:
+            failures.append(
+                f"stable {label} publisher must retain its exact audited "
+                "job permission/environment block"
+            )
+        failures.extend(
+            _stable_publisher_security_failures(
+                f"stable {label} publisher",
+                text,
+                expected_permissions=permissions,
+                expected_environments=1,
+                expected_oidc=1,
+            )
+        )
 
     python_required = (
-        "        default: 0.9.0",
-        '  RUST_SOURCE_VERSION: "0.9.0"',
         'test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"',
         'test "$CONFIRMATION" = "publish adam-core $EXPECTED_VERSION from $EXPECTED_SHA to pypi"',
-        '--rust-version "$RUST_SOURCE_VERSION"',
-        "--channel stable",
+        '--rust-version "$RUST_PREVIEW_VERSION"',
+        'test "$(jq -r .conclusion <<<"$RUN_JSON")" = success',
         'test "$(jq -r .head_sha <<<"$RUN_JSON")" = "$EXPECTED_SHA"',
         'test "$(jq -r .name <<<"$RUN_JSON")" = "Release candidate wheel matrix"',
+        "            push|workflow_dispatch) ;;\n"
+        '            *) echo "acceptance must be built from an exact push or workflow-dispatch checkout" >&2; exit 1 ;;',
+        "          if expected_version.is_prerelease or expected_version.is_devrelease:\n"
+        '              raise SystemExit(f"only stable versions may be published: {expected_version}")',
         "test \"$(find dist -maxdepth 1 -name 'adam_core-*.whl' | wc -l | tr -d ' ')\" = 16",
-        "name: pypi",
-        "id-token: write",
         "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33",
-        "--expected-count 16",
-        "--require-complete",
+        "packages-dir: upload-dist/",
     )
     for marker in python_required:
-        if marker not in python:
-            failures.append(f"stable Python publisher is missing {marker!r}")
-    if python.count("        default: 0.9.0") != 1:
-        failures.append("stable Python publisher must default exactly once to 0.9.0")
+        if python.count(marker) != 1:
+            failures.append(
+                f"stable Python publisher must contain exactly one {marker!r}"
+            )
+    if python.count("--channel stable") != 1 or "--channel preview" in python:
+        failures.append("stable Python publisher must verify the stable channel once")
     if python.count("--expected-count 16") != 2:
         failures.append("stable Python publisher must require 16 wheels twice")
+    if python.count("--require-complete") != 1:
+        failures.append(
+            "stable Python publisher must require one complete release check"
+        )
     for forbidden in (
         "build_release_wheel.py",
         "maturin build",
         "cargo package",
         "testpypi",
+        "CARGO_REGISTRY_TOKEN",
     ):
-        if forbidden in python.lower():
+        if forbidden.lower() in python.lower():
             failures.append(f"stable Python publisher must not contain {forbidden!r}")
 
     rust_required = (
-        "        default: 0.9.0",
-        '  PYTHON_SOURCE_VERSION: "0.9.0"',
         'test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"',
         'test "$CONFIRMATION" = "publish $EXPECTED_VERSION from $EXPECTED_SHA to crates.io"',
         '--python-version "$PYTHON_SOURCE_VERSION"',
+        'test "$(jq -r .conclusion <<<"$RUN_JSON")" = success',
         'test "$(jq -r .head_sha <<<"$RUN_JSON")" = "$EXPECTED_SHA"',
         'test "$(jq -r .name <<<"$RUN_JSON")" = "Rust crate release candidate"',
-        "environment: crates-io",
-        "id-token: write",
+        "            push|workflow_dispatch) ;;\n"
+        '            *) echo "crate candidate must be built from an exact push or workflow-dispatch checkout" >&2; exit 1 ;;',
+        "          (cd accepted-crates && sha256sum -c SHA256SUMS)",
+        "test \"$(find accepted-crates -maxdepth 1 -name '*.crate' | wc -l | tr -d ' ')\" = 6",
         "rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18",
         "CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}",
     )
     for marker in rust_required:
-        if marker not in rust:
-            failures.append(f"stable Rust publisher is missing {marker!r}")
-    if rust.count("        default: 0.9.0") != 1:
-        failures.append("stable Rust publisher must default exactly once to 0.9.0")
+        if rust.count(marker) != 1:
+            failures.append(
+                f"stable Rust publisher must contain exactly one {marker!r}"
+            )
     if rust.count("--channel stable") != 3 or "--channel preview" in rust:
         failures.append("stable Rust publisher must use the stable channel three times")
     if rust.count("--execute") != 1:
         failures.append(
             "stable Rust publisher must execute only its final reviewed upload"
+        )
+    if rust.count("CARGO_REGISTRY_TOKEN") != 1:
+        failures.append(
+            "stable Rust publisher must expose only the trusted-publishing token"
         )
     if "cargo package" in rust:
         failures.append("stable Rust publisher must reuse candidate archives")

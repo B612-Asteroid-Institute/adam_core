@@ -272,6 +272,119 @@ def test_stable_publication_policy_rejects_gate_mutations(
 
 
 @pytest.mark.parametrize(
+    ("workflow_name", "original", "replacement"),
+    [
+        (
+            "publish.yml",
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  release:\n    types: [published]\n  workflow_dispatch:\n",
+        ),
+        (
+            "publish.yml",
+            "on:\n  workflow_dispatch:\n",
+            'on:\n  workflow_run:\n    workflows: ["Release candidate wheel matrix"]\n    types: [completed]\n  workflow_dispatch:\n',
+        ),
+        (
+            "publish.yml",
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  push: {tags: ['v*']}\n  workflow_dispatch:\n",
+        ),
+        (
+            "publish.yml",
+            "          packages-dir: upload-dist/\n",
+            "          packages-dir: upload-dist/\n"
+            "          password: ${{ secrets.PYPI_API_TOKEN }}\n",
+        ),
+        (
+            "publish.yml",
+            "permissions:\n  contents: read\n  actions: read\n",
+            "permissions:\n  contents: read\n  actions: read\n  id-token: write\n",
+        ),
+        (
+            "publish.yml",
+            "          if expected_version.is_prerelease or expected_version.is_devrelease:\n"
+            '              raise SystemExit(f"only stable versions may be published: {expected_version}")\n',
+            "",
+        ),
+        (
+            "publish.yml",
+            "            push|workflow_dispatch) ;;\n",
+            "            *) ;;\n",
+        ),
+        (
+            "publish.yml",
+            '          test "$(jq -r .conclusion <<<"$RUN_JSON")" = success\n',
+            "",
+        ),
+        (
+            "publish-crates.yml",
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  release:\n    types: [published]\n  workflow_dispatch:\n",
+        ),
+        (
+            "publish-crates.yml",
+            "          - trusted-publishing\n",
+            "          - trusted-publishing\n          - static-token\n",
+        ),
+        (
+            "publish-crates.yml",
+            'env:\n  PYTHON_SOURCE_VERSION: "0.9.0"\n',
+            'env:\n  PYTHON_SOURCE_VERSION: "0.9.0"\n'
+            "  CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}\n",
+        ),
+        (
+            "publish-crates.yml",
+            "          (cd accepted-crates && sha256sum -c SHA256SUMS)\n",
+            "",
+        ),
+        (
+            "publish-crates.yml",
+            "            push|workflow_dispatch) ;;\n",
+            "            *) ;;\n",
+        ),
+        (
+            "publish-crates.yml",
+            '          test "$(jq -r .conclusion <<<"$RUN_JSON")" = success\n',
+            "",
+        ),
+        (
+            "publish-crates.yml",
+            "          test \"$(find accepted-crates -maxdepth 1 -name '*.crate' | wc -l | tr -d ' ')\" = 6\n",
+            "",
+        ),
+    ],
+)
+def test_reviewed_stable_publisher_mutations_fail_preflight(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow_name: str,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_stable_publication_failures(
+        tmp_path, monkeypatch, workflow_name, original, replacement
+    )
+
+    assert failures
+
+
+def test_reviewed_tier1_identity_mutation_fails_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow = (ROOT / ".github/workflows/tier1-dependent-smoke.yml").read_text()
+    original = 'assert version("adam-core") == adam_core.__version__ == "0.9.0"'
+    replacement = 'assert version("adam-core") == adam_core.__version__ == "0.9.0rc1"'
+    assert workflow.count(original) == 2
+    path = tmp_path / "tier1-dependent-smoke.yml"
+    path.write_text(workflow.replace(original, replacement, 1))
+    monkeypatch.setattr(check_pdm_ci_scripts, "TIER1_WORKFLOW", path)
+
+    failures = check_pdm_ci_scripts._tier1_exact_ref_failures()
+
+    assert failures
+
+
+@pytest.mark.parametrize(
     ("original", "replacement"),
     [
         (
@@ -1070,6 +1183,8 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
     )
     assert 'PYTHON_PREVIEW_VERSION: "0.9.0"' in workflow
     assert 'RUST_PREVIEW_VERSION: "0.9.0"' in workflow
+    assert workflow.count("Verify stable versions and exact internal pins") == 1
+    assert "Verify preview versions and exact internal pins" not in workflow
     assert workflow.count("--channel stable") == 2
     assert "--channel preview" not in workflow
     assert workflow.count("publish_crate_archives.py") == 1
@@ -1114,14 +1229,26 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
 
     python_publisher = (ROOT / ".github/workflows/publish.yml").read_text()
     assert python_publisher.count("        default: 0.9.0") == 1
-    assert 'RUST_SOURCE_VERSION: "0.9.0"' in python_publisher
-    assert "RUST_PREVIEW_VERSION" not in python_publisher
-    python_publish_header = python_publisher.split("\njobs:", 1)[0]
-    assert python_publish_header.count("  workflow_dispatch:\n") == 1
-    assert "\n  push:\n" not in python_publish_header
-    assert "\n  pull_request:\n" not in python_publish_header
-    assert "\n  schedule:\n" not in python_publish_header
-    assert "permissions:\n  contents: read\n  actions: read" in python_publish_header
+    assert 'RUST_PREVIEW_VERSION: "0.9.0"' in python_publisher
+    assert "RUST_SOURCE_VERSION" not in python_publisher
+    python_publish_header, separator, python_publish_jobs = python_publisher.partition(
+        "\njobs:\n"
+    )
+    assert separator
+    assert (
+        python_publish_header
+        == check_pdm_ci_scripts.EXPECTED_PYTHON_PUBLISH_WORKFLOW_HEADER
+    )
+    assert (
+        check_pdm_ci_scripts._top_level_workflow_job_lines(python_publish_jobs)
+        == check_pdm_ci_scripts.EXPECTED_PYTHON_PUBLISH_JOB_LINES
+    )
+    assert (
+        python_publisher.count(
+            check_pdm_ci_scripts.EXPECTED_PYTHON_PUBLISH_SECURITY_BLOCK
+        )
+        == 1
+    )
     assert "testpypi" not in python_publisher.lower()
     assert "to pypi" in python_publisher
     assert "name: pypi" in python_publisher
@@ -1143,14 +1270,18 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
     )
 
     publisher = (ROOT / ".github/workflows/publish-crates.yml").read_text()
-    rust_publish_header = publisher.split("\njobs:", 1)[0]
-    assert rust_publish_header.count("  workflow_dispatch:\n") == 1
-    assert "\n  push:\n" not in rust_publish_header
-    assert "\n  pull_request:\n" not in rust_publish_header
-    assert "\n  schedule:\n" not in rust_publish_header
+    rust_publish_header, separator, rust_publish_jobs = publisher.partition("\njobs:\n")
+    assert separator
     assert (
-        "permissions:\n  contents: read\n  actions: read\n  id-token: write"
-        in rust_publish_header
+        rust_publish_header
+        == check_pdm_ci_scripts.EXPECTED_RUST_PUBLISH_WORKFLOW_HEADER
+    )
+    assert (
+        check_pdm_ci_scripts._top_level_workflow_job_lines(rust_publish_jobs)
+        == check_pdm_ci_scripts.EXPECTED_RUST_PUBLISH_JOB_LINES
+    )
+    assert (
+        publisher.count(check_pdm_ci_scripts.EXPECTED_RUST_PUBLISH_SECURITY_BLOCK) == 1
     )
     assert publisher.count("        default: 0.9.0") == 1
     assert 'PYTHON_SOURCE_VERSION: "0.9.0"' in publisher

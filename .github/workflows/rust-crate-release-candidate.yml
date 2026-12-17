@@ -33,7 +33,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.87.0
         with:
           components: rustfmt, clippy
-      - name: Verify preview versions and exact internal pins
+      - name: Verify stable versions and exact internal pins
         run: |
           python migration/scripts/verify_preview_versions.py \
             --python-version "$PYTHON_PREVIEW_VERSION" \
