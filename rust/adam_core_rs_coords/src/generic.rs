@@ -344,7 +344,7 @@ fn cartesian_to_elements6<T: Scalar>(v: &[T; 6], mu: T, cometary_epoch: Option<T
     let e = norm3(e_vec);
 
     if let Some(t0) = cometary_epoch {
-        if near_parabolic(e.re()) {
+        if near_parabolic_inverse(e.re()) {
             // Energy gives alpha directly even on long arcs where computing
             // it from the rounded eccentricity would lose significant digits.
             let alpha = -two * sme / mu;
@@ -433,8 +433,18 @@ fn cartesian_to_elements6<T: Scalar>(v: &[T; 6], mu: T, cometary_epoch: Option<T
 // The ordinary M -> E iteration is ill-conditioned near e = 1, especially
 // when a small negative M has been rounded to 2 pi. Keep ordinary rows on
 // their existing path. This selects a solver, never a replacement value of e.
-pub(crate) fn near_parabolic(e: f64) -> bool {
-    (e - 1.0).abs() < 0.05
+const NEAR_PARABOLIC_LIMIT: f64 = 0.05;
+
+fn near_parabolic(e: f64) -> bool {
+    (e - 1.0).abs() < NEAR_PARABOLIC_LIMIT
+}
+
+// Reconstructing e from a Cartesian state can move it across the forward
+// cutoff, particularly on long arcs. Overlap the inverse branch by the
+// eccentricity tolerance in test_transforms_cometary.py. This avoids acos
+// near perihelion for in-band inputs without clamping e itself.
+pub(crate) fn near_parabolic_inverse(e: f64) -> bool {
+    (e - 1.0).abs() < NEAR_PARABOLIC_LIMIT + 1e-10
 }
 
 // Just above |psi|=1e-4, cancellation in (1-c1)/psi costs meters

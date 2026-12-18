@@ -125,3 +125,23 @@ def test_near_parabolic_jacobian_and_covariance(e: float, dt: float) -> None:
     np.testing.assert_allclose(back.values, comet.values, rtol=0, atol=2e-9)
     recovered = back.covariance.to_full_matrix() / np.outer(sigma, sigma)
     np.testing.assert_allclose(recovered, corr, rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize(
+    "e, raan, ap",
+    [(np.nextafter(0.95, 1.0), 45.0, 40.0), (np.nextafter(1.05, 1.0), 30.0, 265.0)],
+)
+def test_near_parabolic_perihelion_at_solver_boundary(
+    e: float, raan: float, ap: float
+) -> None:
+    # Roundoff in the rotated state can put the recovered eccentricity just
+    # outside the forward solver's cutoff. Include the macOS batch path.
+    elements = np.tile([1.0, e, 30.0, raan, ap, 60_000.0], (64, 1))
+    epochs = elements[:, 5].copy()
+    mu = np.full(64, 0.0002959122082855911)
+    state = cometary_to_cartesian(elements, epochs, mu)
+    back = cartesian_to_cometary(state, epochs, mu)
+    np.testing.assert_allclose(back[:, 5], epochs, rtol=0, atol=2e-9)
+    restored = cometary_to_cartesian(back, epochs, mu)
+    np.testing.assert_allclose(restored[:, :3], state[:, :3], rtol=0, atol=2e-12)
+    np.testing.assert_allclose(restored[:, 3:], state[:, 3:], rtol=0, atol=5e-14)

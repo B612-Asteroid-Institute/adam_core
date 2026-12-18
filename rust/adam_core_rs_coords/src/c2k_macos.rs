@@ -358,11 +358,10 @@ pub fn cartesian_to_keplerian_flat6_into(
 }
 
 /// Tile-batched `acos` Cartesian-to-Cometary conversion. Output is
-/// `[q, e, i_deg, raan_deg, ap_deg, tp]` per row (6 elements). Reuses the
-/// shared geometry + `vvacos` + angle-correction helpers; the only kernel-
-/// specific code is the cometary period / tp branch convention which uses
-/// `e < 1.0` (no `FLOAT_TOL` margin) to match `cartesian_to_cometary6` in
-/// `generic.rs`.
+/// `[q, e, i_deg, raan_deg, ap_deg, tp]` per row (6 elements). Near the
+/// parabolic limit, use the scalar inverse kernel including its roundoff
+/// margin. Other rows use the batched angles and the `e < 1.0` period
+/// convention of `cartesian_to_cometary6`.
 pub fn cartesian_to_cometary_flat6_into(
     flat_coords: &[f64],
     t0: &[f64],
@@ -386,7 +385,7 @@ pub fn cartesian_to_cometary_flat6_into(
                 for k in 0..m {
                     let i_global = tile_start + k;
                     let e_v = scratch.e[k];
-                    if crate::generic::near_parabolic(e_v) {
+                    if crate::generic::near_parabolic_inverse(e_v) {
                         let offset = i_global * 6;
                         let input = flat_coords[offset..offset + 6].try_into().unwrap();
                         let converted = crate::generic::cartesian_to_cometary6(
