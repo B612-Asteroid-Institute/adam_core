@@ -385,16 +385,21 @@ pub fn cartesian_to_cometary_flat6_into(
 
                 for k in 0..m {
                     let i_global = tile_start + k;
+                    let e_v = scratch.e[k];
+                    if crate::generic::near_parabolic(e_v) {
+                        let offset = i_global * 6;
+                        let input = flat_coords[offset..offset + 6].try_into().unwrap();
+                        let converted = crate::generic::cartesian_to_cometary6(
+                            input,
+                            t0[i_global],
+                            mu[i_global],
+                        );
+                        out_tile[k * 6..k * 6 + 6].copy_from_slice(&converted);
+                        continue;
+                    }
                     let (inc, raan, ap, nu) = correct_angles(&scratch, k, m);
                     let a_v = scratch.a[k];
-                    let p_v = scratch.p[k];
-                    let e_v = scratch.e[k];
-                    let near_parabolic = (e_v > (1.0 - FLOAT_TOL)) && (e_v < (1.0 + FLOAT_TOL));
-                    let q = if near_parabolic {
-                        p_v / 2.0
-                    } else {
-                        a_v * (1.0 - e_v)
-                    };
+                    let q = a_v * (1.0 - e_v);
                     let m_anom = calc_mean_anomaly(nu, e_v);
                     // Cometary uses `e < 1.0` with no FLOAT_TOL margin
                     // (matches `cartesian_to_cometary6` in `generic.rs`).

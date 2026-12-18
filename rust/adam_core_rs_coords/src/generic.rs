@@ -274,6 +274,10 @@ pub fn keplerian_to_cartesian6<T: Scalar>(v: &[T; 6], mu: T, max_iter: usize, to
         T::from_f64(0.0),
     ];
 
+    rotate_perifocal(r_pqw, v_pqw, i, raan, ap)
+}
+
+fn rotate_perifocal<T: Scalar>(r_pqw: [T; 3], v_pqw: [T; 3], i: T, raan: T, ap: T) -> [T; 6] {
     let (sin_raan, cos_raan) = raan.sin_cos();
     let (sin_ap, cos_ap) = ap.sin_cos();
     let (sin_i, cos_i) = i.sin_cos();
@@ -301,6 +305,16 @@ pub fn keplerian_to_cartesian6<T: Scalar>(v: &[T; 6], mu: T, max_iter: usize, to
 /// (a, e, i, raan, ap, M), with angles in degrees. Elliptic and hyperbolic cases
 /// only; parabolic inputs return NaN for `a` matching legacy behavior.
 pub fn cartesian_to_keplerian6<T: Scalar>(v: &[T; 6], mu: T) -> [T; 6] {
+    cartesian_to_elements6(v, mu, None)
+}
+
+/// Return the nearest perihelion for elliptic orbits.
+pub fn cartesian_to_cometary6<T: Scalar>(v: &[T; 6], t0: T, mu: T) -> [T; 6] {
+    cartesian_to_elements6(v, mu, Some(t0))
+}
+
+// Share the geometry, but do not evaluate a or M for near-parabolic cometary rows.
+fn cartesian_to_elements6<T: Scalar>(v: &[T; 6], mu: T, cometary_epoch: Option<T>) -> [T; 6] {
     let float_tol = 1e-15_f64;
     let zero = T::from_f64(0.0);
     let one = T::from_f64(1.0);
@@ -328,6 +342,37 @@ pub fn cartesian_to_keplerian6<T: Scalar>(v: &[T; 6], mu: T) -> [T; 6] {
         (scale * r[2] - rv * vel[2]) / mu,
     ];
     let e = norm3(e_vec);
+
+    if let Some(t0) = cometary_epoch {
+        if near_parabolic(e.re()) {
+            // Energy gives alpha directly even on long arcs where computing
+            // it from the rounded eccentricity would lose significant digits.
+            let alpha = -two * sme / mu;
+            let p = dot3(h, h) / mu;
+            let e = (one - alpha * p).sqrt();
+            let q = p / (one + e);
+            let dt = time_from_perihelion(q, e, alpha, r_mag, rv, mu);
+            // atan2 also gives finite tangents at the axes of the orbital plane.
+            let i = n_mag.atan2(h[2]);
+            let (raan, ap) = if n_mag.re() == 0.0 {
+                (zero, (h[2].signum() * e_vec[1]).atan2(e_vec[0]))
+            } else {
+                (
+                    n_vec[1].atan2(n_vec[0]),
+                    (dot3(cross3(n_vec, e_vec), h) / h_mag).atan2(dot3(n_vec, e_vec)),
+                )
+            };
+            let k = deg::<T>();
+            return [
+                q,
+                e,
+                i * k,
+                normalize_lon(raan) * k,
+                normalize_lon(ap) * k,
+                t0 - dt,
+            ];
+        }
+    }
 
     let i = clamp_unit(h[2] / h_mag).acos();
 
@@ -367,39 +412,114 @@ pub fn cartesian_to_keplerian6<T: Scalar>(v: &[T; 6], mu: T) -> [T; 6] {
     let a = mu / (-two * sme);
     let m_anom = calc_mean_anomaly(nu, e);
     let k = deg::<T>();
-    [a, e, i * k, raan * k, ap * k, m_anom * k]
-}
-
-/// Converts Cartesian to Cometary (q, e, i, raan, ap, tp), with angles in degrees,
-/// matching the
-/// legacy JAX path: tp is placed so that |tp - t0| <= period/2 for elliptic orbits.
-pub fn cartesian_to_cometary6<T: Scalar>(v: &[T; 6], t0: T, mu: T) -> [T; 6] {
-    let kep = cartesian_to_keplerian6(v, mu);
-    let a = kep[0];
-    let e = kep[1];
-    let i_deg = kep[2];
-    let raan_deg = kep[3];
-    let ap_deg = kep[4];
-    let m_deg = kep[5];
-
-    let one = T::from_f64(1.0);
+    let Some(t0) = cometary_epoch else {
+        return [a, e, i * k, raan * k, ap * k, m_anom * k];
+    };
+    let m_deg = m_anom * k;
     let q = a * (one - e);
     let inv_deg = T::from_f64(1.0 / RAD2DEG_F64);
     let m_rad = m_deg * inv_deg;
     let n = (mu / a.abs().powi(3)).sqrt();
-    let period = two_pi::<T>() / n;
+    let period = two_pi / n;
     let dtp = if m_rad.re() > std::f64::consts::PI && e.re() < 1.0 {
         period - m_rad / n
     } else {
         -(m_rad / n)
     };
     let tp = t0 + dtp;
-    [q, e, i_deg, raan_deg, ap_deg, tp]
+    [q, e, i * k, raan * k, ap * k, tp]
+}
+
+// The ordinary M -> E iteration is ill-conditioned near e = 1, especially
+// when a small negative M has been rounded to 2 pi. Keep ordinary rows on
+// their existing path. This selects a solver, never a replacement value of e.
+pub(crate) fn near_parabolic(e: f64) -> bool {
+    (e - 1.0).abs() < 0.05
+}
+
+// Just above |psi|=1e-4, cancellation in (1-c1)/psi costs meters
+// on long arcs. At 0.01 the first omitted term in c3 is < 2.6e-16.
+fn perihelion_stumpff<T: Scalar>(psi: T) -> [T; 6] {
+    crate::propagate::calc_stumpff_with_series_limit(psi, 0.01)
+}
+
+// u = chi c1(alpha chi^2) = r.v / (e sqrt(mu)). Invert it on the
+// signed principal branch, then use the universal time-of-flight equation.
+fn time_from_perihelion<T: Scalar>(q: T, e: T, alpha: T, radius: T, rv: T, mu: T) -> T {
+    let one = T::from_f64(1.0);
+    let sqrt_mu = mu.sqrt();
+    let u = rv / (e * sqrt_mu);
+    let w = alpha * u * u;
+    let cos_anomaly = (one - alpha * radius) / e;
+    let chi = if w.re().abs() < 1e-4 && cos_anomaly.re() > 0.0 {
+        // asin(sqrt(w))/sqrt(w), analytically continued through zero.
+        // Keep the linear term even at e = 1 for the Dual derivative.
+        u * (one
+            + w * (T::from_f64(1.0 / 6.0)
+                + w * (T::from_f64(3.0 / 40.0) + w * T::from_f64(5.0 / 112.0))))
+    } else if alpha.re() > 0.0 {
+        let k = alpha.sqrt();
+        (k * u).atan2(cos_anomaly) / k
+    } else {
+        let k = (-alpha).sqrt();
+        (k * u).asinh() / k
+    };
+    let c3 = perihelion_stumpff(alpha * chi * chi)[3];
+    (q * chi + e * chi * chi * chi * c3) / sqrt_mu
+}
+
+// Solve from perihelion, where r.v = 0 and alpha = (1-e)/q is known
+// directly. Neither the state nor the Jacobian requires a finite a.
+fn from_perihelion<T: Scalar>(v: &[T; 6], mut dt: T, mu: T, max_iter: usize, tol: f64) -> [T; 6] {
+    let [q, e, i, raan, ap, _] = *v;
+    let zero = T::from_f64(0.0);
+    let one = T::from_f64(1.0);
+    let sqrt_mu = mu.sqrt();
+    let alpha = (one - e) / q;
+    let speed = (mu * (one + e) / q).sqrt();
+    if alpha.re() > 0.0 {
+        let period = two_pi::<T>() / (sqrt_mu * alpha * alpha.sqrt());
+        if dt.re().abs() > period.re() * 0.5 {
+            dt -= period * T::from_f64((dt.re() / period.re()).round());
+        }
+    }
+    // Barker's equation supplies a signed starter, exact in the parabolic
+    // limit. Newton's update in T supplies the implicit derivatives.
+    let scale = (2.0 * q.re()).sqrt();
+    let tau = sqrt_mu.re() * dt.re();
+    let mut seed = 2.0 * scale * ((1.5 * tau / (q.re() * scale)).asinh() / 3.0).sinh();
+    if alpha.re() < 0.0 {
+        let k = (-alpha.re()).sqrt();
+        let m = tau * k.powi(3);
+        if m.abs() > 1.0 {
+            seed = (m / e.re()).asinh() / k;
+        }
+    }
+    // At perihelion the universal Kepler equation reduces to
+    // q chi + e chi^3 c3 = sqrt(mu) dt, with derivative equal to radius.
+    let mut chi = T::from_f64(seed);
+    for _ in 0..=max_iter {
+        let chi2 = chi * chi;
+        let [_, _, c2, c3, ..] = perihelion_stumpff(alpha * chi2);
+        let step = (chi * (q + e * chi2 * c3) - sqrt_mu * dt) / (q + e * chi2 * c2);
+        chi -= step;
+        if step.re().abs() <= tol {
+            break;
+        }
+    }
+    // Evaluate at the updated chi, including its final tangent.
+    let [c0, c1, c2, ..] = perihelion_stumpff(alpha * chi * chi);
+    let u = chi * c1;
+    let b = chi * chi * c2;
+    let radius = q + e * b;
+    let r = [q - b, (q * (one + e)).sqrt() * u, zero];
+    let vel = [-sqrt_mu * u / radius, speed * q * c0 / radius, zero];
+    let rad = T::from_f64(1.0 / RAD2DEG_F64);
+    rotate_perifocal(r, vel, i * rad, raan * rad, ap * rad)
 }
 
 /// Converts Cometary (q, e, i in degrees, raan in degrees, ap in degrees, tp)
-/// to Cartesian. Elliptic/parabolic inputs retain the legacy wrapped branch;
-/// hyperbolic inputs use the signed, non-periodic `M = (t0 - tp) * n`.
+/// to Cartesian. Near the parabolic limit use signed time from perihelion.
 pub fn cometary_to_cartesian6<T: Scalar>(
     v: &[T; 6],
     t0: T,
@@ -415,6 +535,9 @@ pub fn cometary_to_cartesian6<T: Scalar>(
     let tp = v[5];
 
     let one = T::from_f64(1.0);
+    if near_parabolic(e.re()) {
+        return from_perihelion(v, t0 - tp, mu, max_iter, tol);
+    }
     let a = q / (one - e);
     let n = (mu / a.abs().powi(3)).sqrt();
     let dtp = tp - t0;
@@ -570,6 +693,83 @@ mod tests {
             for j in 0..6 {
                 let expected = if i == j { 1.0 } else { 0.0 };
                 approx(bi.du[j], expected, 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn parabolic_cometary_state_and_derivatives_at_and_around_perihelion() {
+        // q=1, mu=1/2: Barker's equation gives dt=2(D+D^3/3).
+        // With i=Omega=omega=90 deg, P=+z and Q=-y.
+        let com = [1.0, 1.0, 90.0, 90.0, 90.0, 0.0];
+        for d in [-1.0, 0.0, 1.0] {
+            let dt = d * (8.0 / 3.0);
+            let state = [
+                0.0,
+                -2.0 * d,
+                1.0 - d * d,
+                0.0,
+                -1.0 / (1.0 + d * d),
+                -d / 2.0,
+            ];
+            let back = cartesian_to_cometary6(&state, dt, 0.5);
+            let epoch = Dual::constant(dt);
+            let mu = Dual::constant(0.5);
+            let cart = cometary_to_cartesian6(&Dual::<6>::seed(com), epoch, mu, 100, 1e-15);
+            let recovered = cartesian_to_cometary6(&cart, epoch, mu);
+            // Differentiate at fixed q and elapsed time, not fixed D.
+            let de = if d == 0.0 {
+                [0.0, 0.0, 0.0, 0.0, -0.25, 0.0]
+            } else {
+                [0.0, -4.0 * d / 5.0, 0.2, 0.0, -17.0 / 40.0, d / 8.0]
+            };
+            for j in 0..6 {
+                approx(back[j], com[j], 1e-12);
+                approx(cart[j].re, state[j], 1e-13);
+                approx(cart[j].du[1], de[j], 1e-13);
+                for (k, &value) in recovered[j].du.iter().enumerate() {
+                    approx(value, if j == k { 1.0 } else { 0.0 }, 1e-12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn near_parabolic_long_arc_uses_stable_stumpff_coefficients() {
+        // A 70-decimal-digit hyperbolic Kepler solution at |alpha chi^2|
+        // just above 1e-4. Closed-form c3 here loses meters in the state.
+        let mu = 0.0002959122082855911;
+        let t0 = 69_705.286_710_753_12;
+        let com = [5.0, 1.00001, 29.0, 13.0, 31.0, 59_956.18];
+        let state = [
+            -45.365804130263776,
+            -5.0329505119459395,
+            2.938463872912769,
+            -0.003288865111999171,
+            -0.0014136245347653536,
+            -0.0003534051430287253,
+        ];
+        let cart = cometary_to_cartesian6(&com, t0, mu, 100, 1e-15);
+        let back = cartesian_to_cometary6(&state, t0, mu);
+        for j in 0..3 {
+            approx(cart[j], state[j], 1e-12);
+            approx(cart[j + 3], state[j + 3], 1e-15);
+        }
+        approx(back[5], com[5], 1e-10);
+    }
+
+    #[test]
+    fn near_parabolic_ellipse_uses_nearest_perihelion() {
+        // Exercise both quadrants around aphelion and multiple revolutions.
+        let com = [1.0, 0.99, 35.0, 60.0, 70.0, 0.0];
+        let period = TWO_PI_F64 / (1.0_f64 - com[1]).powf(1.5);
+        for rev in [-2.49, -0.49, 0.49, 2.49] {
+            let t0 = period * rev;
+            let cart = cometary_to_cartesian6(&com, t0, 1.0, 100, 1e-15);
+            let back = cartesian_to_cometary6(&cart, t0, 1.0);
+            approx(back[5] / period, rev.round(), 1e-11);
+            for j in 0..5 {
+                approx(back[j], com[j], 1e-10);
             }
         }
     }
