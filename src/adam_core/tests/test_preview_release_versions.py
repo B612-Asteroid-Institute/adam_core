@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import shutil
 import tomllib
 from pathlib import Path
 
@@ -186,17 +188,14 @@ def _mutated_stable_publication_failures(
     original: str,
     replacement: str,
 ) -> list[str]:
-    path = ROOT / ".github/workflows" / workflow_name
+    source_dir = ROOT / ".github/workflows"
+    workflow_dir = tmp_path / "workflows"
+    shutil.copytree(source_dir, workflow_dir)
+    path = workflow_dir / workflow_name
     text = path.read_text()
     assert text.count(original) == 1
-    mutated = tmp_path / workflow_name
-    mutated.write_text(text.replace(original, replacement, 1))
-    attribute = (
-        "PYTHON_PUBLISH_WORKFLOW"
-        if workflow_name == "publish.yml"
-        else "RUST_PUBLISH_WORKFLOW"
-    )
-    monkeypatch.setattr(check_pdm_ci_scripts, attribute, mutated)
+    path.write_text(text.replace(original, replacement, 1))
+    monkeypatch.setattr(check_pdm_ci_scripts, "WORKFLOW_DIR", workflow_dir)
     return check_pdm_ci_scripts._stable_publication_failures()
 
 
@@ -366,6 +365,246 @@ def test_reviewed_stable_publisher_mutations_fail_preflight(
     )
 
     assert failures
+
+
+@pytest.mark.parametrize(
+    ("case", "workflow_name", "original", "replacement"),
+    [
+        (
+            "continue-on-error",
+            "publish-crates.yml",
+            "      - name: Verify candidate run provenance and success\n",
+            "      - name: Verify candidate run provenance and success\n"
+            "        continue-on-error: true\n",
+        ),
+        (
+            "if-always",
+            "publish-crates.yml",
+            "      - name: Upload exact reviewed archives in dependency order\n",
+            "      - name: Upload exact reviewed archives in dependency order\n"
+            "        if: always()\n",
+        ),
+        (
+            "reordered-guards",
+            "publish-crates.yml",
+            "      - name: Verify exact stable tag and irreversible-action confirmation\n"
+            "        env:\n"
+            "          CONFIRMATION: ${{ inputs.confirmation }}\n"
+            "          EXPECTED_VERSION: ${{ inputs.expected_version }}\n"
+            "          EXPECTED_SHA: ${{ github.sha }}\n"
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            '          test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"\n'
+            '          test "$CONFIRMATION" = "publish $EXPECTED_VERSION from $EXPECTED_SHA to crates.io"\n'
+            "      - name: Verify source stable versions and exact internal pins\n"
+            "        run: |\n"
+            "          python migration/scripts/verify_preview_versions.py \\\n"
+            '            --python-version "$PYTHON_SOURCE_VERSION" \\\n'
+            '            --rust-version "${{ inputs.expected_version }}" \\\n'
+            "            --channel stable\n",
+            "      - name: Verify source stable versions and exact internal pins\n"
+            "        run: |\n"
+            "          python migration/scripts/verify_preview_versions.py \\\n"
+            '            --python-version "$PYTHON_SOURCE_VERSION" \\\n'
+            '            --rust-version "${{ inputs.expected_version }}" \\\n'
+            "            --channel stable\n"
+            "      - name: Verify exact stable tag and irreversible-action confirmation\n"
+            "        env:\n"
+            "          CONFIRMATION: ${{ inputs.confirmation }}\n"
+            "          EXPECTED_VERSION: ${{ inputs.expected_version }}\n"
+            "          EXPECTED_SHA: ${{ github.sha }}\n"
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            '          test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"\n'
+            '          test "$CONFIRMATION" = "publish $EXPECTED_VERSION from $EXPECTED_SHA to crates.io"\n',
+        ),
+        (
+            "shell-or-true",
+            "publish-crates.yml",
+            "          (cd accepted-crates && sha256sum -c SHA256SUMS)\n",
+            "          (cd accepted-crates && sha256sum -c SHA256SUMS) || true\n",
+        ),
+        (
+            "folded-run",
+            "publish-crates.yml",
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            '          test "$GITHUB_REF"',
+            "        run: >\n"
+            "          set -euo pipefail\n"
+            '          test "$GITHUB_REF"',
+        ),
+        (
+            "extra-action",
+            "publish-crates.yml",
+            "      - name: Acquire crates.io trusted-publishing token\n",
+            "      - uses: attacker/exfiltrate-oidc@main\n"
+            "      - name: Acquire crates.io trusted-publishing token\n",
+        ),
+        (
+            "cargo-publish",
+            "publish-crates.yml",
+            "            --execute\n",
+            "            --execute\n          cargo publish --workspace\n",
+        ),
+        (
+            "test-pypi-destination",
+            "publish.yml",
+            "          packages-dir: upload-dist/\n",
+            "          packages-dir: upload-dist/\n"
+            "          repository-url: https://test.pypi.org/legacy/\n",
+        ),
+        (
+            "vars-token",
+            "publish-crates.yml",
+            "          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}\n",
+            "          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}\n"
+            "          CARGO_REGISTRIES_CRATES_IO_TOKEN: ${{ vars.CRATES_IO_TOKEN }}\n",
+        ),
+        (
+            "candidate-escaped-keys",
+            "rust-crate-release-candidate.yml",
+            "  package-and-test:\n",
+            "  package-and-test:\n"
+            '    "environm\\x65nt": crates-io\n'
+            '    "permi\\x73sions":\n'
+            '      "id-tok\\x65n": write\n',
+        ),
+        (
+            "candidate-explicit-key",
+            "release-candidate-wheel-matrix.yml",
+            "  artifact-acceptance:\n",
+            "  artifact-acceptance:\n    ? permissions\n    : write-all\n",
+        ),
+        (
+            "candidate-tagged-key",
+            "rust-crate-release-candidate.yml",
+            "  package-and-test:\n",
+            "  package-and-test:\n    !!str permissions: write-all\n",
+        ),
+        (
+            "tier1-commented-identity",
+            "tier1-dependent-smoke.yml",
+            '          assert version("adam-core") == adam_core.__version__ == "0.9.0"\n'
+            '          assert version("adam-assist") == assist_version\n'
+            "          PY\n"
+            "      - name: Run dependent import smoke\n",
+            '          # assert version("adam-core") == adam_core.__version__ == "0.9.0"\n'
+            '          assert version("adam-assist") == assist_version\n'
+            "          PY\n"
+            "      - name: Run dependent import smoke\n",
+        ),
+    ],
+)
+def test_protected_full_file_pins_reject_r1_r2_r3_mutations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    workflow_name: str,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_stable_publication_failures(
+        tmp_path, monkeypatch, workflow_name, original, replacement
+    )
+
+    diagnostic = "\n".join(failures)
+    assert f".github/workflows/{workflow_name}" in diagnostic, case
+    assert "protected workflow SHA-256 mismatch" in diagnostic, case
+    assert "expected" in diagnostic and "actual" in diagnostic, case
+
+
+def _copy_workflows_and_patch_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    workflow_dir = tmp_path / "workflows"
+    shutil.copytree(ROOT / ".github/workflows", workflow_dir)
+    monkeypatch.setattr(check_pdm_ci_scripts, "WORKFLOW_DIR", workflow_dir)
+    return workflow_dir
+
+
+def test_protected_workflow_pins_match_reviewed_raw_bytes() -> None:
+    workflow_dir = ROOT / ".github/workflows"
+    actual = {
+        name: hashlib.sha256((workflow_dir / name).read_bytes()).hexdigest()
+        for name in check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256
+    }
+
+    assert actual == check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256
+    assert check_pdm_ci_scripts._protected_workflow_hash_failures() == []
+
+
+def test_protected_workflow_pin_missing_file_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow_dir = _copy_workflows_and_patch_dir(tmp_path, monkeypatch)
+    (workflow_dir / "publish.yml").unlink()
+
+    failures = check_pdm_ci_scripts._protected_workflow_hash_failures()
+
+    assert any(
+        failure.startswith("protected workflow missing: .github/workflows/publish.yml")
+        for failure in failures
+    )
+
+
+def test_protected_workflow_pin_extra_file_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow_dir = _copy_workflows_and_patch_dir(tmp_path, monkeypatch)
+    (workflow_dir / "publish-shadow.yml").write_bytes(b"name: shadow\n")
+
+    failures = check_pdm_ci_scripts._protected_workflow_hash_failures()
+
+    assert failures == [
+        "unexpected protected workflow file: "
+        ".github/workflows/publish-shadow.yml; add it to the closed reviewed "
+        "inventory only after explicit review, or remove it"
+    ]
+
+
+def test_protected_workflow_pin_hashes_raw_bytes_without_normalization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow_dir = _copy_workflows_and_patch_dir(tmp_path, monkeypatch)
+    path = workflow_dir / "publish-crates.yml"
+    path.write_bytes(path.read_bytes() + b" ")
+
+    failures = check_pdm_ci_scripts._protected_workflow_hash_failures()
+
+    diagnostic = "\n".join(failures)
+    assert "protected workflow SHA-256 mismatch" in diagnostic
+    assert ".github/workflows/publish-crates.yml" in diagnostic
+    assert (
+        check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256["publish-crates.yml"]
+        in diagnostic
+    )
+    assert hashlib.sha256(path.read_bytes()).hexdigest() in diagnostic
+
+
+def test_protected_workflow_pin_update_instructions_and_trust_model() -> None:
+    instructions = check_pdm_ci_scripts.PROTECTED_WORKFLOW_PIN_UPDATE_INSTRUCTIONS
+    trust_model = check_pdm_ci_scripts.PROTECTED_WORKFLOW_PIN_TRUST_MODEL
+
+    assert "workflow and its SHA-256 pin together" in instructions
+    assert "same explicit review" in instructions
+    assert "rerun all protected-workflow mutation controls" in instructions
+    assert "review tripwire" in trust_model
+    assert "not an independent trust boundary" in trust_model
+
+
+def test_stable_publishers_are_v080_bytes_with_exact_version_substitutions() -> None:
+    workflow_dir = ROOT / ".github/workflows"
+    v080_sha256 = {
+        "publish.yml": "5a8930fedd2e6207adf161ddc213d4cab216b41b14d172762c2c3c91a9920eb9",
+        "publish-crates.yml": "c754da2b69bf57b1e1e364949c57a2f7b744b03a71f08c61862a919eb610acc2",
+    }
+
+    for name, expected in v080_sha256.items():
+        reviewed = (workflow_dir / name).read_bytes()
+        assert reviewed.count(b"0.9.0") == 2
+        restored_v080 = reviewed.replace(b"0.9.0", b"0.8.0")
+        assert hashlib.sha256(restored_v080).hexdigest() == expected
 
 
 def test_reviewed_tier1_identity_mutation_fails_preflight(
@@ -1231,23 +1470,9 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
     assert python_publisher.count("        default: 0.9.0") == 1
     assert 'RUST_PREVIEW_VERSION: "0.9.0"' in python_publisher
     assert "RUST_SOURCE_VERSION" not in python_publisher
-    python_publish_header, separator, python_publish_jobs = python_publisher.partition(
-        "\njobs:\n"
-    )
-    assert separator
     assert (
-        python_publish_header
-        == check_pdm_ci_scripts.EXPECTED_PYTHON_PUBLISH_WORKFLOW_HEADER
-    )
-    assert (
-        check_pdm_ci_scripts._top_level_workflow_job_lines(python_publish_jobs)
-        == check_pdm_ci_scripts.EXPECTED_PYTHON_PUBLISH_JOB_LINES
-    )
-    assert (
-        python_publisher.count(
-            check_pdm_ci_scripts.EXPECTED_PYTHON_PUBLISH_SECURITY_BLOCK
-        )
-        == 1
+        hashlib.sha256(python_publisher.encode()).hexdigest()
+        == check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256["publish.yml"]
     )
     assert "testpypi" not in python_publisher.lower()
     assert "to pypi" in python_publisher
@@ -1270,18 +1495,9 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
     )
 
     publisher = (ROOT / ".github/workflows/publish-crates.yml").read_text()
-    rust_publish_header, separator, rust_publish_jobs = publisher.partition("\njobs:\n")
-    assert separator
     assert (
-        rust_publish_header
-        == check_pdm_ci_scripts.EXPECTED_RUST_PUBLISH_WORKFLOW_HEADER
-    )
-    assert (
-        check_pdm_ci_scripts._top_level_workflow_job_lines(rust_publish_jobs)
-        == check_pdm_ci_scripts.EXPECTED_RUST_PUBLISH_JOB_LINES
-    )
-    assert (
-        publisher.count(check_pdm_ci_scripts.EXPECTED_RUST_PUBLISH_SECURITY_BLOCK) == 1
+        hashlib.sha256(publisher.encode()).hexdigest()
+        == check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256["publish-crates.yml"]
     )
     assert publisher.count("        default: 0.9.0") == 1
     assert 'PYTHON_SOURCE_VERSION: "0.9.0"' in publisher

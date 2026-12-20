@@ -1,13 +1,15 @@
-"""Preflight PDM scripts and CI references.
+"""Preflight PDM scripts, CI references, and protected workflow bytes.
 
-This intentionally checks for stale references, not semantic correctness of
-every shell command. It catches the class of drift that broke this branch:
-PDM/CI entries pointing at deleted tests, deleted benchmark scripts, or retired
-live Rust-vs-legacy benchmark flags/artifacts.
+Most checks target stale references rather than the semantic correctness of
+every shell command. The five release-sensitive workflows are the exception:
+their reviewed raw bytes and closed filename inventory are pinned exactly.
+This also catches PDM/CI entries pointing at deleted tests, deleted benchmark
+scripts, or retired live Rust-vs-legacy benchmark flags/artifacts.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shlex
@@ -89,93 +91,36 @@ env:
   PYTHON_PREVIEW_VERSION: "0.9.0"
   RUST_PREVIEW_VERSION: "0.9.0"
 """
-EXPECTED_PYTHON_PUBLISH_WORKFLOW_HEADER = """\
-name: Publish tested adam-core wheels
-
-on:
-  workflow_dispatch:
-    inputs:
-      acceptance_run_id:
-        description: Successful Release candidate wheel matrix run ID for this exact commit
-        required: true
-        type: string
-      expected_version:
-        description: Exact stable PEP 440 version
-        required: true
-        default: 0.9.0
-        type: string
-      confirmation:
-        description: Type "publish adam-core <version> from <sha> to pypi"
-        required: true
-        type: string
-
-permissions:
-  contents: read
-  actions: read
-
-env:
-  RUST_PREVIEW_VERSION: "0.9.0"
-"""
-EXPECTED_RUST_PUBLISH_WORKFLOW_HEADER = """\
-name: Publish tested adam-core Rust crates
-
-on:
-  workflow_dispatch:
-    inputs:
-      candidate_run_id:
-        description: Successful Rust crate release candidate run ID for this exact commit
-        required: true
-        type: string
-      expected_version:
-        description: Exact stable version shared by all six crates
-        required: true
-        default: 0.9.0
-        type: string
-      authentication:
-        description: crates.io OIDC trusted publishing (bootstrap token was revoked after rc.1)
-        required: true
-        default: trusted-publishing
-        type: choice
-        options:
-          - trusted-publishing
-      confirmation:
-        description: Type "publish <version> from <sha> to crates.io"
-        required: true
-        type: string
-
-permissions:
-  contents: read
-  actions: read
-  id-token: write
-
-env:
-  PYTHON_SOURCE_VERSION: "0.9.0"
-"""
-EXPECTED_PYTHON_PUBLISH_JOB_LINES = [
-    "  collect-tested-artifacts:",
-    "  publish-pypi:",
-]
-EXPECTED_RUST_PUBLISH_JOB_LINES = ["  publish:"]
-EXPECTED_PYTHON_PUBLISH_SECURITY_BLOCK = """\
-  publish-pypi:
-    name: Publish exact stable wheels to PyPI
-    needs: collect-tested-artifacts
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    environment:
-      name: pypi
-      url: https://pypi.org/p/adam-core
-    steps:
-"""
-EXPECTED_RUST_PUBLISH_SECURITY_BLOCK = """\
-  publish:
-    runs-on: ubuntu-latest
-    environment: crates-io
-    steps:
-"""
+# These are SHA-256 digests of the reviewed raw bytes. Do not parse, normalize,
+# reserialize, trim, or canonicalize the protected files before hashing them.
+PROTECTED_WORKFLOW_SHA256 = {
+    "publish.yml": "2783b45074a2c576714de474d406b438df60ec8ed80e6f36da9b7de3fbed5b5b",
+    "publish-crates.yml": "027c2dd353933cea7707509542c5b06badb22b244c9f11729be50599448b62c9",
+    "release-candidate-wheel-matrix.yml": (
+        "b059948ad7ae5b9f29e0df38fb5e649e7da5567dc1fab235bf0f351b75b63b1c"
+    ),
+    "rust-crate-release-candidate.yml": (
+        "719f6df8850eed08572331d0e87093e20473aff3b6e54c114357207cbfc458dd"
+    ),
+    "tier1-dependent-smoke.yml": (
+        "8655cff55a19cfd16f851c70a1180ad811afd7cef847fe1c04892210e000f9a2"
+    ),
+}
+PROTECTED_WORKFLOW_GLOBS = (
+    "publish*.yml",
+    "release-candidate-*.yml",
+    "rust-crate-*.yml",
+    "tier1-*.yml",
+)
+PROTECTED_WORKFLOW_PIN_UPDATE_INSTRUCTIONS = (
+    "restore the reviewed bytes or, for an intentional change, update the workflow "
+    "and its SHA-256 pin together in the same explicit review, then rerun all "
+    "protected-workflow mutation controls"
+)
+PROTECTED_WORKFLOW_PIN_TRUST_MODEL = (
+    "This in-repository checker is a review tripwire, not an independent trust "
+    "boundary when the checker itself changes."
+)
 EXPECTED_EXTENDED_COVERAGE_HEADER = """\
   extended-coverage:
     name: Slow fixtures and live service integrations
@@ -1266,188 +1211,45 @@ def _tier1_exact_ref_failures() -> list[str]:
     return failures
 
 
-def _top_level_workflow_job_lines(jobs_text: str) -> list[str]:
-    return [
-        line
-        for line in jobs_text.splitlines()
-        if line.startswith("  ")
-        and not line.startswith("    ")
-        and line.strip()
-        and not line.lstrip().startswith("#")
-    ]
-
-
-def _stable_publisher_security_failures(
-    label: str,
-    text: str,
-    *,
-    expected_permissions: int,
-    expected_environments: int,
-    expected_oidc: int,
-) -> list[str]:
+def _protected_workflow_hash_failures() -> list[str]:
+    """Verify reviewed workflow bytes and the closed protected-file inventory."""
     failures: list[str] = []
-    for key, expected, description in (
-        ("permissions", expected_permissions, "permissions blocks"),
-        ("environment", expected_environments, "environment blocks"),
-        ("id-token", expected_oidc, "OIDC permissions"),
-    ):
-        matches = re.findall(_workflow_key_pattern(key), text)
-        if matches != [""] * expected:
-            failures.append(
-                f"{label} must have exactly {expected} unquoted {description}"
-            )
-    forbidden_patterns = {
-        "Actions secrets context": r"\bsecrets\b",
-        "static password credential": _workflow_key_pattern("password"),
-        "static-token authentication": r"(?i)\bstatic-token\b",
-        "legacy registry credential": (
-            r"\bPYPI_API_TOKEN\b|\bTWINE_PASSWORD\b|\bCARGO_TOKEN\b|"
-            r"\bGITHUB_TOKEN\b"
-        ),
+    expected_names = set(PROTECTED_WORKFLOW_SHA256)
+    actual_names = {
+        path.name
+        for pattern in PROTECTED_WORKFLOW_GLOBS
+        for path in WORKFLOW_DIR.glob(pattern)
+        if path.is_file()
     }
-    for description, pattern in forbidden_patterns.items():
-        if re.search(pattern, text):
-            failures.append(f"{label} must not request {description}")
+
+    for name in sorted(expected_names - actual_names):
+        failures.append(
+            f"protected workflow missing: .github/workflows/{name}; "
+            f"{PROTECTED_WORKFLOW_PIN_UPDATE_INSTRUCTIONS}"
+        )
+    for name in sorted(actual_names - expected_names):
+        failures.append(
+            f"unexpected protected workflow file: .github/workflows/{name}; add it "
+            "to the closed reviewed inventory only after explicit review, or remove it"
+        )
+
+    for name, expected in PROTECTED_WORKFLOW_SHA256.items():
+        path = WORKFLOW_DIR / name
+        if not path.is_file():
+            continue
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != expected:
+            failures.append(
+                "protected workflow SHA-256 mismatch for "
+                f".github/workflows/{name}: expected {expected}, actual {actual}; "
+                f"{PROTECTED_WORKFLOW_PIN_UPDATE_INSTRUCTIONS}"
+            )
     return failures
 
 
 def _stable_publication_failures() -> list[str]:
-    failures: list[str] = []
-    if not PYTHON_PUBLISH_WORKFLOW.is_file():
-        failures.append("stable Python publication workflow is missing")
-    if not RUST_PUBLISH_WORKFLOW.is_file():
-        failures.append("stable Rust publication workflow is missing")
-    if failures:
-        return failures
-
-    python = PYTHON_PUBLISH_WORKFLOW.read_text(encoding="utf-8")
-    rust = RUST_PUBLISH_WORKFLOW.read_text(encoding="utf-8")
-    publisher_contracts = (
-        (
-            "Python",
-            python,
-            EXPECTED_PYTHON_PUBLISH_WORKFLOW_HEADER,
-            EXPECTED_PYTHON_PUBLISH_JOB_LINES,
-            EXPECTED_PYTHON_PUBLISH_SECURITY_BLOCK,
-            2,
-        ),
-        (
-            "Rust",
-            rust,
-            EXPECTED_RUST_PUBLISH_WORKFLOW_HEADER,
-            EXPECTED_RUST_PUBLISH_JOB_LINES,
-            EXPECTED_RUST_PUBLISH_SECURITY_BLOCK,
-            1,
-        ),
-    )
-    for (
-        label,
-        text,
-        expected_header,
-        expected_jobs,
-        security_block,
-        permissions,
-    ) in publisher_contracts:
-        header, separator, jobs_text = text.partition("\njobs:\n")
-        if not separator:
-            failures.append(f"stable {label} publisher must define jobs")
-            continue
-        if header != expected_header:
-            failures.append(
-                f"stable {label} publisher header must equal the exact audited "
-                "manual trigger/inputs/permissions/version block"
-            )
-        job_lines = _top_level_workflow_job_lines(jobs_text)
-        if job_lines != expected_jobs:
-            failures.append(
-                f"stable {label} publisher jobs must equal {expected_jobs!r}; "
-                f"found {job_lines!r}"
-            )
-        if text.count(security_block) != 1:
-            failures.append(
-                f"stable {label} publisher must retain its exact audited "
-                "job permission/environment block"
-            )
-        failures.extend(
-            _stable_publisher_security_failures(
-                f"stable {label} publisher",
-                text,
-                expected_permissions=permissions,
-                expected_environments=1,
-                expected_oidc=1,
-            )
-        )
-
-    python_required = (
-        'test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"',
-        'test "$CONFIRMATION" = "publish adam-core $EXPECTED_VERSION from $EXPECTED_SHA to pypi"',
-        '--rust-version "$RUST_PREVIEW_VERSION"',
-        'test "$(jq -r .conclusion <<<"$RUN_JSON")" = success',
-        'test "$(jq -r .head_sha <<<"$RUN_JSON")" = "$EXPECTED_SHA"',
-        'test "$(jq -r .name <<<"$RUN_JSON")" = "Release candidate wheel matrix"',
-        "            push|workflow_dispatch) ;;\n"
-        '            *) echo "acceptance must be built from an exact push or workflow-dispatch checkout" >&2; exit 1 ;;',
-        "          if expected_version.is_prerelease or expected_version.is_devrelease:\n"
-        '              raise SystemExit(f"only stable versions may be published: {expected_version}")',
-        "test \"$(find dist -maxdepth 1 -name 'adam_core-*.whl' | wc -l | tr -d ' ')\" = 16",
-        "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33",
-        "packages-dir: upload-dist/",
-    )
-    for marker in python_required:
-        if python.count(marker) != 1:
-            failures.append(
-                f"stable Python publisher must contain exactly one {marker!r}"
-            )
-    if python.count("--channel stable") != 1 or "--channel preview" in python:
-        failures.append("stable Python publisher must verify the stable channel once")
-    if python.count("--expected-count 16") != 2:
-        failures.append("stable Python publisher must require 16 wheels twice")
-    if python.count("--require-complete") != 1:
-        failures.append(
-            "stable Python publisher must require one complete release check"
-        )
-    for forbidden in (
-        "build_release_wheel.py",
-        "maturin build",
-        "cargo package",
-        "testpypi",
-        "CARGO_REGISTRY_TOKEN",
-    ):
-        if forbidden.lower() in python.lower():
-            failures.append(f"stable Python publisher must not contain {forbidden!r}")
-
-    rust_required = (
-        'test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"',
-        'test "$CONFIRMATION" = "publish $EXPECTED_VERSION from $EXPECTED_SHA to crates.io"',
-        '--python-version "$PYTHON_SOURCE_VERSION"',
-        'test "$(jq -r .conclusion <<<"$RUN_JSON")" = success',
-        'test "$(jq -r .head_sha <<<"$RUN_JSON")" = "$EXPECTED_SHA"',
-        'test "$(jq -r .name <<<"$RUN_JSON")" = "Rust crate release candidate"',
-        "            push|workflow_dispatch) ;;\n"
-        '            *) echo "crate candidate must be built from an exact push or workflow-dispatch checkout" >&2; exit 1 ;;',
-        "          (cd accepted-crates && sha256sum -c SHA256SUMS)",
-        "test \"$(find accepted-crates -maxdepth 1 -name '*.crate' | wc -l | tr -d ' ')\" = 6",
-        "rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18",
-        "CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}",
-    )
-    for marker in rust_required:
-        if rust.count(marker) != 1:
-            failures.append(
-                f"stable Rust publisher must contain exactly one {marker!r}"
-            )
-    if rust.count("--channel stable") != 3 or "--channel preview" in rust:
-        failures.append("stable Rust publisher must use the stable channel three times")
-    if rust.count("--execute") != 1:
-        failures.append(
-            "stable Rust publisher must execute only its final reviewed upload"
-        )
-    if rust.count("CARGO_REGISTRY_TOKEN") != 1:
-        failures.append(
-            "stable Rust publisher must expose only the trusted-publishing token"
-        )
-    if "cargo package" in rust:
-        failures.append("stable Rust publisher must reuse candidate archives")
-    return failures
+    """Backward-compatible entry point for all protected workflow byte pins."""
+    return _protected_workflow_hash_failures()
 
 
 def _required_workflow_artifact_failures(
@@ -1466,12 +1268,21 @@ def _required_workflow_artifact_failures(
 
 
 def main() -> None:
+    # Check raw bytes before attempting UTF-8/YAML-adjacent text policies so even
+    # malformed protected files fail with the reviewed expected/actual identity.
+    failures = _stable_publication_failures()
+    if failures:
+        print("PDM/CI script preflight failed:", file=sys.stderr)
+        for failure in failures:
+            print(f"  - {failure}", file=sys.stderr)
+        raise SystemExit(1)
+
     project = _load_project()
     scripts = _load_scripts(project)
     script_names = set(scripts)
     script_commands = _all_script_commands(scripts)
 
-    failures: list[str] = []
+    failures = []
     pyproject_text = PYPROJECT.read_text(encoding="utf-8")
     failures.extend(_stale_reference_failures("pyproject.toml", pyproject_text))
     failures.extend(
@@ -1493,7 +1304,6 @@ def main() -> None:
     failures.extend(_uv_lock_failures(project))
     failures.extend(_rust_msrv_dependency_failures())
     failures.extend(_tier1_exact_ref_failures())
-    failures.extend(_stable_publication_failures())
 
     if failures:
         print("PDM/CI script preflight failed:", file=sys.stderr)
