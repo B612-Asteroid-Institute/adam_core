@@ -1,6 +1,6 @@
 # adam-core Rust Packaging Notes
 
-Last updated: 2026-12-17.
+Last updated: 2026-12-20.
 
 ## Supported Build Path
 

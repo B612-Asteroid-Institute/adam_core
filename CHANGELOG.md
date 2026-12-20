@@ -2,7 +2,7 @@
 
 This file contains notable changes in adam-core
 
-## [0.9.0] - 2026-12-17
+## [0.9.0] - 2026-12-21
 
 ### Changed
 

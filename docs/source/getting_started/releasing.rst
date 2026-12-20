@@ -35,7 +35,7 @@ implementation crate, and all six public Rust crates after the reviewed
 ``adam_core_rs_spice`` surface reexports dependency-owned SpiceKit types,
 including exhaustive ``SpkError``, while the combined source adopts exact
 SpiceKit 0.3.0. Reusing the published 0.8.0 identity would conceal that Rust
-compatibility boundary. The expected ``v0.9.0`` tag date is 2026-12-17.
+compatibility boundary. The expected ``v0.9.0`` tag date is 2026-12-21.
 
 Once published, 0.9.0 files, versions, and its tag have the same immutable
 policy. A correction after publication requires a new version and new tag; a
