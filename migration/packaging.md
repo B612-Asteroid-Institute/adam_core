@@ -1,6 +1,6 @@
 # adam-core Rust Packaging Notes
 
-Last updated: 2026-11-10.
+Last updated: 2026-12-20.
 
 ## Supported Build Path
 
@@ -28,6 +28,15 @@ Last updated: 2026-11-10.
 - The Python distribution and unpublished `adam_core_py` wheel crate share a version. Supported Cargo prereleases are normalized explicitly, for example `0.5.6-rc.1` to PEP 440 `0.5.6rc1`.
 - The published `0.7.0` release shipped on 2026-11-06 as 12 CPython 3.11-3.13 wheels and six public Rust crates built against Arrow 54. Its files, versions, and `v0.7.0` tag are immutable.
 - Version `0.8.0` adds CPython 3.14 and aligns the Python distribution, `adam_core_py`, and all six public Rust crates. This 0.x minor release is semver-breaking because `adam_core_rs_coords` exposes Arrow types that move from Arrow 54 to Arrow 58 and the public Rust OD surface changes. The expected `v0.8.0` tag date is 2026-11-10.
+- Stable `0.9.0` aligns the Python distribution, `adam_core_py`, and all six
+  public Rust crates after the reviewed `0.9.0rc1` qualification. The new minor
+  identity is required because `adam_core_rs_spice` publicly reexports
+  SpiceKit types, including exhaustive `SpkError`, while the combined source
+  adopts exact SpiceKit 0.3.0. Reusing published 0.8.0 would conceal that Rust
+  compatibility boundary. The reviewed #245 packaging controls are carried
+  forward, but its 0.8.1rc2 identity is superseded for this combined source;
+  the #245 ref remains immutable provenance. This local stable configuration
+  does not authorize a release.
 - `pyproject.toml` does not declare `[tool.pdm.version]`; PDM SCM versioning is not part of the native wheel path.
 - If the checkout is exactly on a `vX.Y.Z` or prerelease tag, `write_maturin_version.py` fails when the normalized tag and Cargo versions differ.
 - `migration/scripts/verify_preview_versions.py` enforces explicit preview/stable channel semantics and exact public-crate pins. Stable version, tag, protected-environment, resumable-publication, and release-order policy is canonical in `docs/source/getting_started/releasing.rst`.
@@ -49,12 +58,12 @@ Last updated: 2026-11-10.
 ## Core-before-Assist compatibility sequencing
 
 - `.github/workflows/tier1-dependent-smoke.yml` is manual-only. It rejects a
-  non-40-hex Assist revision before checkout, verifies the resulting HEAD, and
-  requires the dependent to declare Core 0.8 compatibility. `pip check` then
-  enforces that unmodified requirement. Use this workflow after the downstream
-  candidate is updated; Core publication does not depend on it. Add no
-  pull-request or scheduled trigger until a separately reviewed compatible
-  Assist candidate exists.
+  non-40-hex Assist revision before checkout, verifies the resulting HEAD in
+  `B612-Asteroid-Institute/adam-assist`, and requires a separately reviewed
+  dependent to declare stable Core 0.9.0 compatibility. Two `pip check` lanes
+  enforce that unmodified requirement and installed Core identity. Use this
+  workflow only after the downstream candidate is reviewed; Core publication
+  does not depend on it. Add no pull-request or scheduled trigger first.
 - Removing the former `tier1-smoke` pull-request job also removes that check
   context from new PR commits. Public repository API results verified on
   2026-11-03 showed that `main` was unprotected and that no repository rulesets
@@ -76,9 +85,20 @@ Last updated: 2026-11-10.
   CPython 3.12 row collects coverage. Lint and documentation gates also run on
   CPython 3.12.
 - The release-candidate workflow first builds and accepts the uniform 16-wheel
-  artifact matrix. Its dependent extended-coverage job runs the six
+  artifact matrix. Its dependent extended-coverage job is an explicit,
+  false-by-default dispatch option; when selected, it runs the six
   profile-marked scientific fixtures, both live Rust kernel-data integrations,
   and the live Horizons/NEOCC/Scout/SBDB integration tests on CPython 3.12.
+- The RC matrix installs the exact, hash-verified `ziglang==0.17.0` wheel
+  archives already pinned and qualified. PyPI's unyanked `0.17.0.post0` has a
+  byte-identical non-`dist-info` payload on all four matrix platforms, but it is
+  a future explicit lock migration rather than an automatic fallback.
+- As an accidental-regression guard, the repository preflight pins the complete
+  extended-coverage header and audited Zig install step, and requires exactly
+  the two reviewed sibling lines in the top-level job block. Alternate YAML job
+  forms and in-step shell-context changes reject. This is not a tamper boundary:
+  exact-head workflow review and dispatch controls remain authoritative for
+  other steps and the surrounding execution environment.
 - Dedicated benchmark jobs execute every benchmark row.
 - No expected xfail remains in the rotation-period confidence suite: every committed standard-candle fixture enforces the strict confidence contract.
 - To inspect skip reasons, run `pdm run test-rust-full -- -rs`.

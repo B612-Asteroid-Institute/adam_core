@@ -61,6 +61,11 @@ from adam_core.orbits.variants import VariantOrbits
 from adam_core.propagator import NativeBackend, Propagator
 from adam_core.time import Timestamp
 
+try:
+    from .write_maturin_version import PEP440_SAFE, cargo_version_to_pep440
+except ImportError:
+    from write_maturin_version import PEP440_SAFE, cargo_version_to_pep440
+
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = ROOT / "migration" / "artifacts" / "od_fitting_benchmark_local.json"
 EPOCH_MJD_TDB = 61_000.0
@@ -594,7 +599,16 @@ def _package_versions() -> dict[str, str | None]:
 def _validated_identity() -> dict[str, Any]:
     build_version, build_commit = _rust_native.build_identity()
     distribution_version = metadata.version("adam-core")
-    if not (adam_core.__version__ == distribution_version == build_version):
+    python_versions = (adam_core.__version__, distribution_version)
+    try:
+        normalized_build_version = cargo_version_to_pep440(build_version)
+    except ValueError:
+        normalized_build_version = None
+    if (
+        any(PEP440_SAFE.fullmatch(version) is None for version in python_versions)
+        or len(set(python_versions)) != 1
+        or normalized_build_version != distribution_version
+    ):
         raise RuntimeError("Python, distribution and native build versions disagree")
     if re.fullmatch(r"[0-9a-f]{40}", build_commit) is None:
         raise RuntimeError("native build commit is not an exact Git identity")

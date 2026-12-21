@@ -1,13 +1,15 @@
-"""Preflight PDM scripts and CI references.
+"""Preflight PDM scripts, CI references, and protected workflow bytes.
 
-This intentionally checks for stale references, not semantic correctness of
-every shell command. It catches the class of drift that broke this branch:
-PDM/CI entries pointing at deleted tests, deleted benchmark scripts, or retired
-live Rust-vs-legacy benchmark flags/artifacts.
+Most checks target stale references rather than the semantic correctness of
+every shell command. The five release-sensitive workflows are the exception:
+their reviewed raw bytes and closed filename inventory are pinned exactly.
+This also catches PDM/CI entries pointing at deleted tests, deleted benchmark
+scripts, or retired live Rust-vs-legacy benchmark flags/artifacts.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shlex
@@ -25,6 +27,8 @@ WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 RELEASE_WORKFLOW = WORKFLOW_DIR / "release-candidate-wheel-matrix.yml"
 TIER1_WORKFLOW = WORKFLOW_DIR / "tier1-dependent-smoke.yml"
 RUST_CRATE_WORKFLOW = WORKFLOW_DIR / "rust-crate-release-candidate.yml"
+PYTHON_PUBLISH_WORKFLOW = WORKFLOW_DIR / "publish.yml"
+RUST_PUBLISH_WORKFLOW = WORKFLOW_DIR / "publish-crates.yml"
 EXPECTED_BUILD_TOOLS = [
     "maturin==1.15.0",
     "packaging==25.0",
@@ -34,6 +38,114 @@ EXPECTED_MANYLINUX_TARGETS = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
 ]
+EXPECTED_RELEASE_JOB_LINES = [
+    "  artifact-acceptance:",
+    "  extended-coverage:",
+]
+EXPECTED_RELEASE_WORKFLOW_HEADER = """\
+name: Release candidate wheel matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_extended_coverage:
+        description: Run slow fixtures and live provider integrations
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-candidate-wheel-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_ONLY_BINARY: ":all:"
+  PYTHON_PREVIEW_VERSION: "0.9.0"
+  ADAM_CORE_RELEASE_BUILD: "1"
+  ADAM_CORE_BUILD_COMMIT: ${{ github.sha }}
+"""
+EXPECTED_RUST_CRATE_WORKFLOW_HEADER = """\
+name: Rust crate release candidate
+
+on:
+  # Exact publication provenance requires a candidate artifact whose run SHA
+  # equals the final release commit, even when that commit only adjusts release
+  # documentation or publication guards.
+  push:
+    branches: ["rust-migration-*", "release/adam-core-*"]
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust/**"
+      - ".github/workflows/rust-crate-*.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_PREVIEW_VERSION: "0.9.0"
+  RUST_PREVIEW_VERSION: "0.9.0"
+"""
+# These are SHA-256 digests of the reviewed raw bytes. Do not parse, normalize,
+# reserialize, trim, or canonicalize the protected files before hashing them.
+PROTECTED_WORKFLOW_SHA256 = {
+    "publish.yml": "2783b45074a2c576714de474d406b438df60ec8ed80e6f36da9b7de3fbed5b5b",
+    "publish-crates.yml": "027c2dd353933cea7707509542c5b06badb22b244c9f11729be50599448b62c9",
+    "release-candidate-wheel-matrix.yml": (
+        "b059948ad7ae5b9f29e0df38fb5e649e7da5567dc1fab235bf0f351b75b63b1c"
+    ),
+    "rust-crate-release-candidate.yml": (
+        "719f6df8850eed08572331d0e87093e20473aff3b6e54c114357207cbfc458dd"
+    ),
+    "tier1-dependent-smoke.yml": (
+        "8655cff55a19cfd16f851c70a1180ad811afd7cef847fe1c04892210e000f9a2"
+    ),
+}
+PROTECTED_WORKFLOW_GLOBS = (
+    "publish*.yml",
+    "release-candidate-*.yml",
+    "rust-crate-*.yml",
+    "tier1-*.yml",
+)
+PROTECTED_WORKFLOW_PIN_UPDATE_INSTRUCTIONS = (
+    "restore the reviewed bytes or, for an intentional change, update the workflow "
+    "and its SHA-256 pin together in the same explicit review, then rerun all "
+    "protected-workflow mutation controls"
+)
+PROTECTED_WORKFLOW_PIN_TRUST_MODEL = (
+    "This in-repository checker is a review tripwire, not an independent trust "
+    "boundary when the checker itself changes."
+)
+EXPECTED_EXTENDED_COVERAGE_HEADER = """\
+  extended-coverage:
+    name: Slow fixtures and live service integrations
+    if: ${{ inputs.run_extended_coverage }}
+    needs: artifact-acceptance
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+"""
+EXPECTED_ZIG_INSTALL_STEP = """\
+      - name: Install audited adam-core wheel builder
+        shell: bash
+        run: |
+          set -euo pipefail
+          ziglang_wheelhouse="$RUNNER_TEMP/ziglang-wheel"
+          rm -rf "$ziglang_wheelhouse"
+          mkdir -p "$ziglang_wheelhouse"
+          python -m pip download --isolated --no-deps --only-binary=:all: --dest "$ziglang_wheelhouse" "ziglang==0.17.0"
+          python migration/scripts/verify_ziglang_build_tool.py "$ziglang_wheelhouse"
+          python -m pip install "maturin==1.15.0" "packaging==25.0"
+          ziglang_wheels=("$ziglang_wheelhouse"/ziglang-*.whl)
+          test "${#ziglang_wheels[@]}" = 1
+          python -m pip install --isolated --no-deps --no-index \\
+            "${ziglang_wheels[0]}"
+"""
 PDM_WHEEL_SCRIPTS = {
     "wheel-build",
     "rust-build",
@@ -572,6 +684,34 @@ def _release_artifact_steps(artifact_acceptance: str) -> list[dict[str, str]]:
     return steps
 
 
+def _workflow_key_pattern(key: str) -> str:
+    return rf"(?m)^[ \t]*(['\"]?){re.escape(key)}\1\s*:"
+
+
+def _nonpublishing_workflow_security_failures(label: str, text: str) -> list[str]:
+    failures: list[str] = []
+    permission_quotes = re.findall(_workflow_key_pattern("permissions"), text)
+    if permission_quotes != [""]:
+        failures.append(f"{label} must have exactly one top-level permissions block")
+    forbidden_patterns = {
+        "GitHub environment": _workflow_key_pattern("environment"),
+        "OIDC permission": _workflow_key_pattern("id-token"),
+        "Actions secrets context": r"\bsecrets\b",
+        "GitHub token": (
+            r"\bGITHUB_TOKEN\b|\bgithub\s*"
+            r"(?:\.\s*token\b|\[\s*['\"]token['\"]\s*\])"
+        ),
+        "registry credential": (
+            r"\b(?:CARGO_REGISTRY_TOKEN|TWINE_PASSWORD|PYPI_API_TOKEN|"
+            r"ACTIONS_ID_TOKEN_REQUEST_TOKEN)\b"
+        ),
+    }
+    for capability, pattern in forbidden_patterns.items():
+        if re.search(pattern, text):
+            failures.append(f"{label} must not request {capability}")
+    return failures
+
+
 def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
     failures: list[str] = []
     build_tools = project.get("dependency-groups", {}).get("build")
@@ -584,7 +724,29 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
         return failures + ["release candidate wheel workflow is missing"]
 
     text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-    header = text.split("\njobs:", 1)[0]
+    header, jobs_separator, jobs_text = text.partition("\njobs:\n")
+    if header != EXPECTED_RELEASE_WORKFLOW_HEADER:
+        failures.append(
+            "release workflow header must equal the exact audited "
+            "dispatch-only/read-only block"
+        )
+    failures.extend(_nonpublishing_workflow_security_failures("release workflow", text))
+    if not jobs_separator:
+        failures.append("release workflow must define its top-level jobs mapping")
+    else:
+        top_level_job_lines = [
+            line
+            for line in jobs_text.splitlines()
+            if line.startswith("  ")
+            and not line.startswith("   ")
+            and line.strip()
+            and not line.lstrip().startswith("#")
+        ]
+        if top_level_job_lines != EXPECTED_RELEASE_JOB_LINES:
+            failures.append(
+                "release workflow jobs must be exactly artifact-acceptance and "
+                f"extended-coverage: found sibling lines {top_level_job_lines!r}"
+            )
     expected_release_env = (
         '  ADAM_CORE_RELEASE_BUILD: "1"',
         "  ADAM_CORE_BUILD_COMMIT: ${{ github.sha }}",
@@ -609,6 +771,24 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
                 "Core release acceptance must not own downstream Assist work: "
                 f"found {forbidden!r}"
             )
+    extended_input_marker = "      run_extended_coverage:\n"
+    if header.count(extended_input_marker) != 1:
+        failures.append("release workflow must declare one run_extended_coverage input")
+    else:
+        extended_input = header.split(extended_input_marker, 1)[1].split(
+            "\n\npermissions:", 1
+        )[0]
+        for declaration in (
+            "        required: false",
+            "        type: boolean",
+            "        default: false",
+        ):
+            if extended_input.count(declaration) != 1:
+                failures.append(
+                    "extended coverage dispatch input must be an optional boolean "
+                    f"defaulting false: missing {declaration!r}"
+                )
+
     artifact_marker = "\n  artifact-acceptance:\n"
     extended_marker = "\n  extended-coverage:\n"
     if text.count(artifact_marker) != 1 or text.count(extended_marker) != 1:
@@ -703,6 +883,11 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
 
         extended_coverage = text.split(extended_marker, 1)[1]
         extended_header, separator, _ = extended_coverage.partition("\n    steps:\n")
+        actual_extended_header = "  extended-coverage:\n" + extended_header + separator
+        if actual_extended_header != EXPECTED_EXTENDED_COVERAGE_HEADER:
+            failures.append(
+                "extended coverage header must equal the exact reviewed block"
+            )
         if not separator:
             failures.append("extended coverage must retain its steps")
         if "continue-on-error:" in artifact_acceptance:
@@ -714,7 +899,6 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
             failures.append("only extended coverage may be non-gating at the job level")
         if extended_header.count("    needs: artifact-acceptance") != 1:
             failures.append("extended coverage must depend on artifact acceptance")
-
         safe_install = (
             "env -u ADAM_CORE_RELEASE_BUILD -u ADAM_CORE_BUILD_COMMIT "
             "pdm install -G test"
@@ -761,6 +945,69 @@ def _release_workflow_failures(project: dict[str, Any]) -> list[str]:
                 failures.append(
                     f"release workflow must install {tool!r} before its first build"
                 )
+        install_text = text[install_offset:builder_offset]
+        install_step_start = text.rfind("      - name: ", 0, install_offset + 1)
+        install_step_end = text.find(
+            "\n\n      - name: Build adam-core manylinux wheel (attested wrapper)",
+            install_offset,
+        )
+        actual_install_step = (
+            text[install_step_start:install_step_end]
+            if install_step_start >= 0 and install_step_end >= 0
+            else ""
+        )
+        if actual_install_step != EXPECTED_ZIG_INSTALL_STEP.rstrip("\n"):
+            failures.append("Zig install step must equal the exact reviewed block")
+        normalized_install = " ".join(install_text.split())
+        download_guard = (
+            "python -m pip download --isolated --no-deps --only-binary=:all:"
+        )
+        if normalized_install.count(download_guard) != 1:
+            failures.append(
+                "release workflow must download the exact Zig wheel before "
+                f"verification: missing {download_guard!r}"
+            )
+
+        install_lines = install_text.splitlines()
+        verifier_command = (
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"'
+        )
+        verifier_lines = [
+            line for line in install_lines if "verify_ziglang_build_tool.py" in line
+        ]
+        if verifier_lines != [verifier_command]:
+            failures.append(
+                "release workflow must run the exact Zig verifier command once "
+                "with no suffix"
+            )
+
+        offline_install_command = (
+            "          python -m pip install --isolated --no-deps --no-index \\"
+        )
+        offline_install_argument = '            "${ziglang_wheels[0]}"'
+        if install_lines.count(offline_install_command) != 1:
+            failures.append(
+                "release workflow must install the verified Zig wheel offline "
+                "with the exact command"
+            )
+        else:
+            offline_index = install_lines.index(offline_install_command)
+            if (
+                offline_index + 1 >= len(install_lines)
+                or install_lines[offline_index + 1] != offline_install_argument
+            ):
+                failures.append(
+                    "release workflow offline Zig install must use the sole "
+                    "verified wheel argument"
+                )
+            if verifier_lines == [verifier_command]:
+                verifier_index = install_lines.index(verifier_command)
+                if verifier_index >= offline_index:
+                    failures.append(
+                        "release workflow must run the exact Zig verifier before "
+                        "the verified offline install"
+                    )
     for target in EXPECTED_MANYLINUX_TARGETS:
         if f"target: {target}" not in text:
             failures.append(f"release workflow is missing exact Rust target {target}")
@@ -846,7 +1093,26 @@ def _rust_msrv_dependency_failures() -> list[str]:
             "Cargo.lock retains incompatible optional faer chain: " + ", ".join(leaked)
         )
 
+    if not RUST_CRATE_WORKFLOW.is_file():
+        return failures + ["Rust crate release candidate workflow is missing"]
     workflow = RUST_CRATE_WORKFLOW.read_text(encoding="utf-8")
+    header, jobs_separator, _ = workflow.partition("\njobs:\n")
+    if not jobs_separator:
+        failures.append("Rust crate workflow must define its top-level jobs mapping")
+    if header != EXPECTED_RUST_CRATE_WORKFLOW_HEADER:
+        failures.append(
+            "Rust crate workflow header must equal the exact audited "
+            "trigger/branch/read-only block"
+        )
+    failures.extend(
+        _nonpublishing_workflow_security_failures("Rust crate workflow", workflow)
+    )
+    if workflow.count("--channel stable") != 2 or "--channel preview" in workflow:
+        failures.append(
+            "Rust crate candidate must verify and package stable artifacts twice"
+        )
+    if "--execute" in workflow:
+        failures.append("Rust crate candidate must remain nonpublishing")
     for required in (
         'faer feature "linalg"',
         'faer feature "rayon"',
@@ -883,12 +1149,20 @@ def _tier1_exact_ref_failures() -> list[str]:
         '[[ "$ADAM_ASSIST_REF" =~ ^[0-9a-f]{40}$ ]]',
         'test "$(git -C dependent rev-parse HEAD)" = "$ADAM_ASSIST_REF"',
         "Validate requested dependent revision syntax",
-        "Verify dependent declares Core 0.8 compatibility",
+        "Verify dependent declares Core 0.9 compatibility",
         "pdm run python - <<'PY'",
-        'Version("0.8.0") in core[0].specifier',
+        "repository: B612-Asteroid-Institute/adam-assist",
+        'Version("0.9.0") in core[0].specifier',
     ):
         if required not in text:
             failures.append(f"Tier-1 exact-ref workflow is missing {required!r}")
+    installed_identity = (
+        'assert version("adam-core") == adam_core.__version__ == "0.9.0"'
+    )
+    if text.count(installed_identity) != 2:
+        failures.append(
+            "Tier-1 workflow must verify stable Core 0.9.0 identity in both environments"
+        )
     if "c06164a18e8d90d8bf83d7ab58e479dc97e1be41" in text:
         failures.append(
             "Tier-1 workflow must not pin the Core-0.6-only Assist revision"
@@ -901,7 +1175,7 @@ def _tier1_exact_ref_failures() -> list[str]:
         "syntax": "Validate requested dependent revision syntax",
         "checkout": "Checkout requested dependent revision",
         "revision": "Verify exact dependent revision",
-        "metadata": "Verify dependent declares Core 0.8 compatibility",
+        "metadata": "Verify dependent declares Core 0.9 compatibility",
     }
     positions = {key: text.find(value) for key, value in step_names.items()}
     if all(position >= 0 for position in positions.values()):
@@ -937,6 +1211,47 @@ def _tier1_exact_ref_failures() -> list[str]:
     return failures
 
 
+def _protected_workflow_hash_failures() -> list[str]:
+    """Verify reviewed workflow bytes and the closed protected-file inventory."""
+    failures: list[str] = []
+    expected_names = set(PROTECTED_WORKFLOW_SHA256)
+    actual_names = {
+        path.name
+        for pattern in PROTECTED_WORKFLOW_GLOBS
+        for path in WORKFLOW_DIR.glob(pattern)
+        if path.is_file()
+    }
+
+    for name in sorted(expected_names - actual_names):
+        failures.append(
+            f"protected workflow missing: .github/workflows/{name}; "
+            f"{PROTECTED_WORKFLOW_PIN_UPDATE_INSTRUCTIONS}"
+        )
+    for name in sorted(actual_names - expected_names):
+        failures.append(
+            f"unexpected protected workflow file: .github/workflows/{name}; add it "
+            "to the closed reviewed inventory only after explicit review, or remove it"
+        )
+
+    for name, expected in PROTECTED_WORKFLOW_SHA256.items():
+        path = WORKFLOW_DIR / name
+        if not path.is_file():
+            continue
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual != expected:
+            failures.append(
+                "protected workflow SHA-256 mismatch for "
+                f".github/workflows/{name}: expected {expected}, actual {actual}; "
+                f"{PROTECTED_WORKFLOW_PIN_UPDATE_INSTRUCTIONS}"
+            )
+    return failures
+
+
+def _stable_publication_failures() -> list[str]:
+    """Backward-compatible entry point for all protected workflow byte pins."""
+    return _protected_workflow_hash_failures()
+
+
 def _required_workflow_artifact_failures(
     workflows: list[tuple[Path, str]],
 ) -> list[str]:
@@ -953,12 +1268,21 @@ def _required_workflow_artifact_failures(
 
 
 def main() -> None:
+    # Check raw bytes before attempting UTF-8/YAML-adjacent text policies so even
+    # malformed protected files fail with the reviewed expected/actual identity.
+    failures = _stable_publication_failures()
+    if failures:
+        print("PDM/CI script preflight failed:", file=sys.stderr)
+        for failure in failures:
+            print(f"  - {failure}", file=sys.stderr)
+        raise SystemExit(1)
+
     project = _load_project()
     scripts = _load_scripts(project)
     script_names = set(scripts)
     script_commands = _all_script_commands(scripts)
 
-    failures: list[str] = []
+    failures = []
     pyproject_text = PYPROJECT.read_text(encoding="utf-8")
     failures.extend(_stale_reference_failures("pyproject.toml", pyproject_text))
     failures.extend(

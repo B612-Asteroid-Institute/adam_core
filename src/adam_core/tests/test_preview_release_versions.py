@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import shutil
 import tomllib
 from pathlib import Path
 
@@ -38,6 +40,8 @@ SPEC.loader.exec_module(MODULE)
         ("0.6.0", "0.6.0"),
         ("0.7.0", "0.7.0"),
         ("0.8.0", "0.8.0"),
+        ("0.8.1-rc.2", "0.8.1rc2"),
+        ("0.9.0-rc.1", "0.9.0rc1"),
     ],
 )
 def test_cargo_version_to_pep440(cargo: str, python: str) -> None:
@@ -58,9 +62,9 @@ def test_python_tag_validation_uses_the_python_release_line() -> None:
 
 
 def test_stable_release_versions_align_python_and_public_rust_crates() -> None:
-    verify_preview_versions.verify(ROOT, "0.8.0", "0.8.0", "stable")
-    with pytest.raises(ValueError, match="not a prerelease"):
-        verify_preview_versions.verify(ROOT, "0.8.0", "0.8.0", "preview")
+    verify_preview_versions.verify(ROOT, "0.9.0", "0.9.0", "stable")
+    with pytest.raises(ValueError, match="Python version is not a prerelease"):
+        verify_preview_versions.verify(ROOT, "0.9.0", "0.9.0", "preview")
 
 
 def test_runtime_versions_must_match_distribution_metadata() -> None:
@@ -91,7 +95,7 @@ def test_release_matrix_generates_and_inspects_runtime_version() -> None:
     assert "ADAM_ASSIST_REF" not in workflow
     assert "adam-assist" not in workflow
     assert "adam_assist" not in workflow
-    assert 'PYTHON_PREVIEW_VERSION: "0.8.0"' in workflow
+    assert 'PYTHON_PREVIEW_VERSION: "0.9.0"' in workflow
     assert workflow.count('python-version: ["3.11", "3.12", "3.13", "3.14"]') == 1
     assert workflow.count("Run Core wheel acceptance") == 1
     assert "Run CPython 3.14 Core-only wheel acceptance" not in workflow
@@ -103,6 +107,13 @@ def test_release_matrix_generates_and_inspects_runtime_version() -> None:
     assert "python - <<" not in workflow
 
     header = workflow.split("\njobs:", 1)[0]
+    assert header == check_pdm_ci_scripts.EXPECTED_RELEASE_WORKFLOW_HEADER
+    assert (
+        check_pdm_ci_scripts._nonpublishing_workflow_security_failures(
+            "release workflow", workflow
+        )
+        == []
+    )
     assert header.count('  ADAM_CORE_RELEASE_BUILD: "1"') == 1
     assert header.count("  ADAM_CORE_BUILD_COMMIT: ${{ github.sha }}") == 1
 
@@ -111,10 +122,16 @@ def test_release_matrix_generates_and_inspects_runtime_version() -> None:
     )[0]
     extended_coverage = workflow.split("  extended-coverage:", 1)[1]
     extended_header = extended_coverage.split("\n    steps:", 1)[0]
+    trigger = workflow.split("\npermissions:", 1)[0]
+    extended_input = trigger.split("      run_extended_coverage:\n", 1)[1]
+    assert extended_input.count("        required: false") == 1
+    assert extended_input.count("        type: boolean") == 1
+    assert extended_input.count("        default: false") == 1
     assert "continue-on-error:" not in artifact_acceptance
     assert workflow.count("continue-on-error:") == 1
     assert extended_header.count("    continue-on-error: true") == 1
     assert extended_header.count("    needs: artifact-acceptance") == 1
+    assert extended_header.count("    if: ${{ inputs.run_extended_coverage }}") == 1
     assert "adam-assist" not in extended_coverage
     assert "adam_assist" not in extended_coverage
     assert "assist-rust-develop" not in extended_coverage
@@ -148,6 +165,584 @@ def _mutated_release_failures(
     with (ROOT / "pyproject.toml").open("rb") as source:
         project = tomllib.load(source)
     return check_pdm_ci_scripts._release_workflow_failures(project)
+
+
+def _mutated_rust_crate_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> list[str]:
+    workflow = (ROOT / ".github/workflows/rust-crate-release-candidate.yml").read_text()
+    assert workflow.count(original) == 1
+    path = tmp_path / "rust-crate-release-candidate.yml"
+    path.write_text(workflow.replace(original, replacement, 1))
+    monkeypatch.setattr(check_pdm_ci_scripts, "RUST_CRATE_WORKFLOW", path)
+    return check_pdm_ci_scripts._rust_msrv_dependency_failures()
+
+
+def _mutated_stable_publication_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow_name: str,
+    original: str,
+    replacement: str,
+) -> list[str]:
+    source_dir = ROOT / ".github/workflows"
+    workflow_dir = tmp_path / "workflows"
+    shutil.copytree(source_dir, workflow_dir)
+    path = workflow_dir / workflow_name
+    text = path.read_text()
+    assert text.count(original) == 1
+    path.write_text(text.replace(original, replacement, 1))
+    monkeypatch.setattr(check_pdm_ci_scripts, "WORKFLOW_DIR", workflow_dir)
+    return check_pdm_ci_scripts._stable_publication_failures()
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "original", "replacement"),
+    [
+        ("publish.yml", "        default: 0.9.0", "        default: 0.9.1"),
+        (
+            "publish.yml",
+            '          test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"\n',
+            "",
+        ),
+        (
+            "publish.yml",
+            '          test "$CONFIRMATION" = "publish adam-core $EXPECTED_VERSION from $EXPECTED_SHA to pypi"\n',
+            "",
+        ),
+        (
+            "publish.yml",
+            '          test "$(jq -r .head_sha <<<"$RUN_JSON")" = "$EXPECTED_SHA"\n',
+            "",
+        ),
+        (
+            "publish.yml",
+            '          test "$(jq -r .name <<<"$RUN_JSON")" = "Release candidate wheel matrix"\n',
+            "",
+        ),
+        (
+            "publish.yml",
+            '            >> "$GITHUB_OUTPUT"\n',
+            '            >> "$GITHUB_OUTPUT"\n          python migration/scripts/build_release_wheel.py\n',
+        ),
+        (
+            "publish-crates.yml",
+            "        default: 0.9.0",
+            "        default: 0.9.1",
+        ),
+        (
+            "publish-crates.yml",
+            '          test "$CONFIRMATION" = "publish $EXPECTED_VERSION from $EXPECTED_SHA to crates.io"\n',
+            "",
+        ),
+        (
+            "publish-crates.yml",
+            '          test "$(jq -r .name <<<"$RUN_JSON")" = "Rust crate release candidate"\n',
+            "",
+        ),
+        (
+            "publish-crates.yml",
+            "    environment: crates-io",
+            "    environment: crates-preview",
+        ),
+        (
+            "publish-crates.yml",
+            "rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18",
+            "rust-lang/crates-io-auth-action@0000000000000000000000000000000000000000",
+        ),
+        ("publish-crates.yml", "            --execute\n", ""),
+    ],
+)
+def test_stable_publication_policy_rejects_gate_mutations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow_name: str,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_stable_publication_failures(
+        tmp_path, monkeypatch, workflow_name, original, replacement
+    )
+
+    assert failures
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "original", "replacement"),
+    [
+        (
+            "publish.yml",
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  release:\n    types: [published]\n  workflow_dispatch:\n",
+        ),
+        (
+            "publish.yml",
+            "on:\n  workflow_dispatch:\n",
+            'on:\n  workflow_run:\n    workflows: ["Release candidate wheel matrix"]\n    types: [completed]\n  workflow_dispatch:\n',
+        ),
+        (
+            "publish.yml",
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  push: {tags: ['v*']}\n  workflow_dispatch:\n",
+        ),
+        (
+            "publish.yml",
+            "          packages-dir: upload-dist/\n",
+            "          packages-dir: upload-dist/\n"
+            "          password: ${{ secrets.PYPI_API_TOKEN }}\n",
+        ),
+        (
+            "publish.yml",
+            "permissions:\n  contents: read\n  actions: read\n",
+            "permissions:\n  contents: read\n  actions: read\n  id-token: write\n",
+        ),
+        (
+            "publish.yml",
+            "          if expected_version.is_prerelease or expected_version.is_devrelease:\n"
+            '              raise SystemExit(f"only stable versions may be published: {expected_version}")\n',
+            "",
+        ),
+        (
+            "publish.yml",
+            "            push|workflow_dispatch) ;;\n",
+            "            *) ;;\n",
+        ),
+        (
+            "publish.yml",
+            '          test "$(jq -r .conclusion <<<"$RUN_JSON")" = success\n',
+            "",
+        ),
+        (
+            "publish-crates.yml",
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  release:\n    types: [published]\n  workflow_dispatch:\n",
+        ),
+        (
+            "publish-crates.yml",
+            "          - trusted-publishing\n",
+            "          - trusted-publishing\n          - static-token\n",
+        ),
+        (
+            "publish-crates.yml",
+            'env:\n  PYTHON_SOURCE_VERSION: "0.9.0"\n',
+            'env:\n  PYTHON_SOURCE_VERSION: "0.9.0"\n'
+            "  CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}\n",
+        ),
+        (
+            "publish-crates.yml",
+            "          (cd accepted-crates && sha256sum -c SHA256SUMS)\n",
+            "",
+        ),
+        (
+            "publish-crates.yml",
+            "            push|workflow_dispatch) ;;\n",
+            "            *) ;;\n",
+        ),
+        (
+            "publish-crates.yml",
+            '          test "$(jq -r .conclusion <<<"$RUN_JSON")" = success\n',
+            "",
+        ),
+        (
+            "publish-crates.yml",
+            "          test \"$(find accepted-crates -maxdepth 1 -name '*.crate' | wc -l | tr -d ' ')\" = 6\n",
+            "",
+        ),
+    ],
+)
+def test_reviewed_stable_publisher_mutations_fail_preflight(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workflow_name: str,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_stable_publication_failures(
+        tmp_path, monkeypatch, workflow_name, original, replacement
+    )
+
+    assert failures
+
+
+@pytest.mark.parametrize(
+    ("case", "workflow_name", "original", "replacement"),
+    [
+        (
+            "continue-on-error",
+            "publish-crates.yml",
+            "      - name: Verify candidate run provenance and success\n",
+            "      - name: Verify candidate run provenance and success\n"
+            "        continue-on-error: true\n",
+        ),
+        (
+            "if-always",
+            "publish-crates.yml",
+            "      - name: Upload exact reviewed archives in dependency order\n",
+            "      - name: Upload exact reviewed archives in dependency order\n"
+            "        if: always()\n",
+        ),
+        (
+            "reordered-guards",
+            "publish-crates.yml",
+            "      - name: Verify exact stable tag and irreversible-action confirmation\n"
+            "        env:\n"
+            "          CONFIRMATION: ${{ inputs.confirmation }}\n"
+            "          EXPECTED_VERSION: ${{ inputs.expected_version }}\n"
+            "          EXPECTED_SHA: ${{ github.sha }}\n"
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            '          test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"\n'
+            '          test "$CONFIRMATION" = "publish $EXPECTED_VERSION from $EXPECTED_SHA to crates.io"\n'
+            "      - name: Verify source stable versions and exact internal pins\n"
+            "        run: |\n"
+            "          python migration/scripts/verify_preview_versions.py \\\n"
+            '            --python-version "$PYTHON_SOURCE_VERSION" \\\n'
+            '            --rust-version "${{ inputs.expected_version }}" \\\n'
+            "            --channel stable\n",
+            "      - name: Verify source stable versions and exact internal pins\n"
+            "        run: |\n"
+            "          python migration/scripts/verify_preview_versions.py \\\n"
+            '            --python-version "$PYTHON_SOURCE_VERSION" \\\n'
+            '            --rust-version "${{ inputs.expected_version }}" \\\n'
+            "            --channel stable\n"
+            "      - name: Verify exact stable tag and irreversible-action confirmation\n"
+            "        env:\n"
+            "          CONFIRMATION: ${{ inputs.confirmation }}\n"
+            "          EXPECTED_VERSION: ${{ inputs.expected_version }}\n"
+            "          EXPECTED_SHA: ${{ github.sha }}\n"
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            '          test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"\n'
+            '          test "$CONFIRMATION" = "publish $EXPECTED_VERSION from $EXPECTED_SHA to crates.io"\n',
+        ),
+        (
+            "shell-or-true",
+            "publish-crates.yml",
+            "          (cd accepted-crates && sha256sum -c SHA256SUMS)\n",
+            "          (cd accepted-crates && sha256sum -c SHA256SUMS) || true\n",
+        ),
+        (
+            "folded-run",
+            "publish-crates.yml",
+            "        run: |\n"
+            "          set -euo pipefail\n"
+            '          test "$GITHUB_REF"',
+            "        run: >\n"
+            "          set -euo pipefail\n"
+            '          test "$GITHUB_REF"',
+        ),
+        (
+            "extra-action",
+            "publish-crates.yml",
+            "      - name: Acquire crates.io trusted-publishing token\n",
+            "      - uses: attacker/exfiltrate-oidc@main\n"
+            "      - name: Acquire crates.io trusted-publishing token\n",
+        ),
+        (
+            "cargo-publish",
+            "publish-crates.yml",
+            "            --execute\n",
+            "            --execute\n          cargo publish --workspace\n",
+        ),
+        (
+            "test-pypi-destination",
+            "publish.yml",
+            "          packages-dir: upload-dist/\n",
+            "          packages-dir: upload-dist/\n"
+            "          repository-url: https://test.pypi.org/legacy/\n",
+        ),
+        (
+            "vars-token",
+            "publish-crates.yml",
+            "          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}\n",
+            "          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}\n"
+            "          CARGO_REGISTRIES_CRATES_IO_TOKEN: ${{ vars.CRATES_IO_TOKEN }}\n",
+        ),
+        (
+            "candidate-escaped-keys",
+            "rust-crate-release-candidate.yml",
+            "  package-and-test:\n",
+            "  package-and-test:\n"
+            '    "environm\\x65nt": crates-io\n'
+            '    "permi\\x73sions":\n'
+            '      "id-tok\\x65n": write\n',
+        ),
+        (
+            "candidate-explicit-key",
+            "release-candidate-wheel-matrix.yml",
+            "  artifact-acceptance:\n",
+            "  artifact-acceptance:\n    ? permissions\n    : write-all\n",
+        ),
+        (
+            "candidate-tagged-key",
+            "rust-crate-release-candidate.yml",
+            "  package-and-test:\n",
+            "  package-and-test:\n    !!str permissions: write-all\n",
+        ),
+        (
+            "tier1-commented-identity",
+            "tier1-dependent-smoke.yml",
+            '          assert version("adam-core") == adam_core.__version__ == "0.9.0"\n'
+            '          assert version("adam-assist") == assist_version\n'
+            "          PY\n"
+            "      - name: Run dependent import smoke\n",
+            '          # assert version("adam-core") == adam_core.__version__ == "0.9.0"\n'
+            '          assert version("adam-assist") == assist_version\n'
+            "          PY\n"
+            "      - name: Run dependent import smoke\n",
+        ),
+    ],
+)
+def test_protected_full_file_pins_reject_r1_r2_r3_mutations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    workflow_name: str,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_stable_publication_failures(
+        tmp_path, monkeypatch, workflow_name, original, replacement
+    )
+
+    diagnostic = "\n".join(failures)
+    assert f".github/workflows/{workflow_name}" in diagnostic, case
+    assert "protected workflow SHA-256 mismatch" in diagnostic, case
+    assert "expected" in diagnostic and "actual" in diagnostic, case
+
+
+def _copy_workflows_and_patch_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    workflow_dir = tmp_path / "workflows"
+    shutil.copytree(ROOT / ".github/workflows", workflow_dir)
+    monkeypatch.setattr(check_pdm_ci_scripts, "WORKFLOW_DIR", workflow_dir)
+    return workflow_dir
+
+
+def test_protected_workflow_pins_match_reviewed_raw_bytes() -> None:
+    workflow_dir = ROOT / ".github/workflows"
+    actual = {
+        name: hashlib.sha256((workflow_dir / name).read_bytes()).hexdigest()
+        for name in check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256
+    }
+
+    assert actual == check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256
+    assert check_pdm_ci_scripts._protected_workflow_hash_failures() == []
+
+
+def test_protected_workflow_pin_missing_file_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow_dir = _copy_workflows_and_patch_dir(tmp_path, monkeypatch)
+    (workflow_dir / "publish.yml").unlink()
+
+    failures = check_pdm_ci_scripts._protected_workflow_hash_failures()
+
+    assert any(
+        failure.startswith("protected workflow missing: .github/workflows/publish.yml")
+        for failure in failures
+    )
+
+
+def test_protected_workflow_pin_extra_file_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow_dir = _copy_workflows_and_patch_dir(tmp_path, monkeypatch)
+    (workflow_dir / "publish-shadow.yml").write_bytes(b"name: shadow\n")
+
+    failures = check_pdm_ci_scripts._protected_workflow_hash_failures()
+
+    assert failures == [
+        "unexpected protected workflow file: "
+        ".github/workflows/publish-shadow.yml; add it to the closed reviewed "
+        "inventory only after explicit review, or remove it"
+    ]
+
+
+def test_protected_workflow_pin_hashes_raw_bytes_without_normalization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow_dir = _copy_workflows_and_patch_dir(tmp_path, monkeypatch)
+    path = workflow_dir / "publish-crates.yml"
+    path.write_bytes(path.read_bytes() + b" ")
+
+    failures = check_pdm_ci_scripts._protected_workflow_hash_failures()
+
+    diagnostic = "\n".join(failures)
+    assert "protected workflow SHA-256 mismatch" in diagnostic
+    assert ".github/workflows/publish-crates.yml" in diagnostic
+    assert (
+        check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256["publish-crates.yml"]
+        in diagnostic
+    )
+    assert hashlib.sha256(path.read_bytes()).hexdigest() in diagnostic
+
+
+def test_protected_workflow_pin_update_instructions_and_trust_model() -> None:
+    instructions = check_pdm_ci_scripts.PROTECTED_WORKFLOW_PIN_UPDATE_INSTRUCTIONS
+    trust_model = check_pdm_ci_scripts.PROTECTED_WORKFLOW_PIN_TRUST_MODEL
+
+    assert "workflow and its SHA-256 pin together" in instructions
+    assert "same explicit review" in instructions
+    assert "rerun all protected-workflow mutation controls" in instructions
+    assert "review tripwire" in trust_model
+    assert "not an independent trust boundary" in trust_model
+
+
+def test_stable_publishers_are_v080_bytes_with_exact_version_substitutions() -> None:
+    workflow_dir = ROOT / ".github/workflows"
+    v080_sha256 = {
+        "publish.yml": "5a8930fedd2e6207adf161ddc213d4cab216b41b14d172762c2c3c91a9920eb9",
+        "publish-crates.yml": "c754da2b69bf57b1e1e364949c57a2f7b744b03a71f08c61862a919eb610acc2",
+    }
+
+    for name, expected in v080_sha256.items():
+        reviewed = (workflow_dir / name).read_bytes()
+        assert reviewed.count(b"0.9.0") == 2
+        restored_v080 = reviewed.replace(b"0.9.0", b"0.8.0")
+        assert hashlib.sha256(restored_v080).hexdigest() == expected
+
+
+def test_reviewed_tier1_identity_mutation_fails_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow = (ROOT / ".github/workflows/tier1-dependent-smoke.yml").read_text()
+    original = 'assert version("adam-core") == adam_core.__version__ == "0.9.0"'
+    replacement = 'assert version("adam-core") == adam_core.__version__ == "0.9.0rc1"'
+    assert workflow.count(original) == 2
+    path = tmp_path / "tier1-dependent-smoke.yml"
+    path.write_text(workflow.replace(original, replacement, 1))
+    monkeypatch.setattr(check_pdm_ci_scripts, "TIER1_WORKFLOW", path)
+
+    failures = check_pdm_ci_scripts._tier1_exact_ref_failures()
+
+    assert failures
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (
+            "on:\n  workflow_dispatch:\n",
+            'on:\n  push:\n    branches: ["candidate/**"]\n  workflow_dispatch:\n',
+        ),
+        (
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  pull_request:\n  workflow_dispatch:\n",
+        ),
+        (
+            "on:\n  workflow_dispatch:\n",
+            'on:\n  schedule:\n    - cron: "0 3 * * *"\n  workflow_dispatch:\n',
+        ),
+        (
+            "on:\n  workflow_dispatch:\n",
+            "on:\n  push:\n",
+        ),
+        (
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: write\n",
+        ),
+        (
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: read\n  id-token: write\n",
+        ),
+        (
+            '  ADAM_CORE_RELEASE_BUILD: "1"\n',
+            '  ADAM_CORE_RELEASE_BUILD: "1"\n'
+            "  TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}\n",
+        ),
+        (
+            "  artifact-acceptance:\n",
+            "  artifact-acceptance:\n" "    permissions:\n" "      contents: write\n",
+        ),
+        (
+            "  artifact-acceptance:\n",
+            "  artifact-acceptance:\n" "    environment: release\n",
+        ),
+    ],
+)
+def test_release_policy_rejects_trigger_permission_or_secret_escalation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_release_failures(tmp_path, monkeypatch, original, replacement)
+
+    assert failures
+    assert any(
+        "exact audited dispatch-only/read-only block" in failure
+        or "must have exactly one top-level permissions block" in failure
+        or "must not request" in failure
+        for failure in failures
+    )
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (
+            'branches: ["rust-migration-*", "release/adam-core-*"]',
+            'branches: ["rust-migration-*", "release/adam-core-*", "candidate/**"]',
+        ),
+        (
+            "  package-and-test:\n",
+            "  package-and-test:\n" "    permissions:\n" "      id-token: write\n",
+        ),
+        (
+            "  package-and-test:\n",
+            "  package-and-test:\n"
+            "    env:\n"
+            "      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}\n",
+        ),
+    ],
+)
+def test_crate_policy_rejects_trigger_permission_or_secret_escalation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_rust_crate_failures(
+        tmp_path, monkeypatch, original, replacement
+    )
+
+    assert failures
+    assert any(
+        "exact audited trigger/branch/read-only block" in failure
+        or "must have exactly one top-level permissions block" in failure
+        or "must not request" in failure
+        for failure in failures
+    )
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected"),
+    [
+        ('"permissions": write-all', "permissions block"),
+        ("'environment': pypi", "GitHub environment"),
+        ('"id-token": write', "OIDC permission"),
+        ("ALL: ${{ toJSON(secrets) }}", "Actions secrets context"),
+        ("secrets: inherit", "Actions secrets context"),
+        ("T: ${{ format('{0}', secrets) }}", "Actions secrets context"),
+        ("GH_TOKEN: ${{ github['token'] }}", "GitHub token"),
+        ('GH_TOKEN: ${{ github["token"] }}', "GitHub token"),
+    ],
+)
+def test_nonpublishing_policy_rejects_quoted_keys_and_whole_context_secrets(
+    snippet: str, expected: str
+) -> None:
+    text = "permissions:\n  contents: read\n" + snippet + "\n"
+
+    failures = check_pdm_ci_scripts._nonpublishing_workflow_security_failures(
+        "test workflow", text
+    )
+
+    assert any(expected in failure for failure in failures)
 
 
 @pytest.mark.parametrize(
@@ -406,6 +1001,15 @@ def test_release_policy_rejects_artifact_or_extended_install_env_mutation(
         ),
         ("    needs: artifact-acceptance", "    needs: lint"),
         (
+            "    if: ${{ inputs.run_extended_coverage }}",
+            "    if: ${{ always() }}",
+        ),
+        (
+            "    if: ${{ inputs.run_extended_coverage }}",
+            "    if: ${{ inputs.run_extended_coverage }} || true",
+        ),
+        ("        default: false", "        default: true"),
+        (
             "cargo test -p adam_core_rs_kernel_data -- --ignored",
             "cargo test -p adam_core_rs_kernel_data",
         ),
@@ -443,9 +1047,207 @@ def test_release_policy_rejects_extended_coverage_boundary_mutation(
         "hard gating" in failure
         or "non-gating" in failure
         or "depend on artifact acceptance" in failure
+        or "dispatch input" in failure
+        or "dispatch condition" in failure
+        or "exact reviewed block" in failure
         or "retain slow/live check" in failure
         for failure in failures
     )
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (
+            'python migration/scripts/verify_ziglang_build_tool.py "$ziglang_wheelhouse"',
+            'echo "$ziglang_wheelhouse"',
+        ),
+        (
+            'python migration/scripts/verify_ziglang_build_tool.py "$ziglang_wheelhouse"',
+            'python migration/scripts/verify_ziglang_build_tool.py "$ziglang_wheelhouse" || true',
+        ),
+        (
+            "python -m pip install --isolated --no-deps --no-index",
+            "python -m pip install --isolated --no-deps",
+        ),
+        ('"ziglang==0.17.0"', '"ziglang==0.17.1"'),
+    ],
+)
+def test_release_policy_rejects_zig_builder_provenance_mutation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_release_failures(tmp_path, monkeypatch, original, replacement)
+    assert any(
+        "exact build tool" in failure
+        or "exact Zig verifier" in failure
+        or "verified Zig wheel offline" in failure
+        for failure in failures
+    )
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (
+            "    if: ${{ inputs.run_extended_coverage }}\n",
+            "    if: ${{ inputs.run_extended_coverage }}\n      || true\n",
+        ),
+        (
+            "    name: Slow fixtures and live service integrations\n"
+            "    if: ${{ inputs.run_extended_coverage }}\n",
+            '    name: "Slow fixtures and live service integrations\n'
+            "    if: ${{ inputs.run_extended_coverage }}\n"
+            '    "\n',
+        ),
+        (
+            "    if: ${{ inputs.run_extended_coverage }}",
+            "    if: ${{ inputs.run_extended_coverage }}  # gate",
+        ),
+    ],
+)
+def test_release_policy_rejects_nonliteral_extended_header(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_release_failures(tmp_path, monkeypatch, original, replacement)
+
+    assert "extended coverage header must equal the exact reviewed block" in failures
+
+
+@pytest.mark.parametrize(
+    "extra_job",
+    [
+        "\n  live-alt:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - run: echo inert\n",
+        '\n  "live-alt":\n    runs-on: ubuntu-latest\n    steps:\n'
+        "      - run: echo inert\n",
+        "\n  live-alt: {runs-on: ubuntu-latest, steps: [{run: echo inert}]}\n",
+        '\n  "live-alt": {runs-on: ubuntu-latest, steps: [{run: echo inert}]}\n',
+        "\n  live-alt: &inert\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - run: echo inert\n",
+        "\n  ? live-alt\n  : {runs-on: ubuntu-latest, " "steps: [{run: echo inert}]}\n",
+        "\n  live-alt: !!map\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - run: echo inert\n",
+    ],
+)
+def test_release_policy_rejects_unexpected_top_level_job_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_job: str
+) -> None:
+    final_run_line = (
+        "            src/adam_core/orbits/query/tests/test_query_clients_live.py\n"
+    )
+    failures = _mutated_release_failures(
+        tmp_path,
+        monkeypatch,
+        final_run_line,
+        final_run_line + extra_job,
+    )
+
+    assert any("workflow jobs must be exactly" in failure for failure in failures)
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        (
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"',
+            "          set +e\n"
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"',
+        ),
+        (
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"',
+            "          if false; then\n"
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"\n'
+            "          fi",
+        ),
+        (
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"',
+            "          (\n"
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"\n'
+            "          ) || true",
+        ),
+        (
+            "          python -m pip download --isolated --no-deps "
+            '--only-binary=:all: --dest "$ziglang_wheelhouse" '
+            '"ziglang==0.17.0"',
+            "          python -m pip download --isolated --no-deps "
+            '--only-binary=:all: --dest "$ziglang_wheelhouse" '
+            '"ziglang==0.17.0" ||',
+        ),
+        (
+            "          python -m pip install --isolated --no-deps --no-index \\\n"
+            '            "${ziglang_wheels[0]}"',
+            "          python -m pip install --isolated --no-deps --no-index \\\n"
+            '            "${ziglang_wheels[0]}"\n'
+            "          python -m pip install --force-reinstall --no-deps "
+            '"ziglang==0.17.0.post0"',
+        ),
+        (
+            '          ziglang_wheels=("$ziglang_wheelhouse"/ziglang-*.whl)',
+            '          ziglang_wheels=("$RUNNER_TEMP"/other/ziglang-*.whl)',
+        ),
+        (
+            "          python -m pip download --isolated --no-deps "
+            '--only-binary=:all: --dest "$ziglang_wheelhouse" '
+            '"ziglang==0.17.0"\n'
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"',
+            "          python migration/scripts/verify_ziglang_build_tool.py "
+            '"$ziglang_wheelhouse"\n'
+            "          python -m pip download --isolated --no-deps "
+            '--only-binary=:all: --dest "$ziglang_wheelhouse" '
+            '"ziglang==0.17.0"',
+        ),
+    ],
+)
+def test_release_policy_rejects_nonliteral_zig_install_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    original: str,
+    replacement: str,
+) -> None:
+    failures = _mutated_release_failures(tmp_path, monkeypatch, original, replacement)
+
+    assert "Zig install step must equal the exact reviewed block" in failures
+
+
+def test_release_policy_requires_zig_verification_before_offline_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow = (
+        ROOT / ".github/workflows/release-candidate-wheel-matrix.yml"
+    ).read_text()
+    verifier = (
+        "          python migration/scripts/verify_ziglang_build_tool.py "
+        '"$ziglang_wheelhouse"\n'
+    )
+    install = (
+        "          python -m pip install --isolated --no-deps --no-index \\\n"
+        '            "${ziglang_wheels[0]}"\n'
+    )
+    assert workflow.count(verifier) == 1
+    assert workflow.count(install) == 1
+    mutated = workflow.replace(verifier, "", 1).replace(install, install + verifier, 1)
+    path = tmp_path / "release-candidate-wheel-matrix.yml"
+    path.write_text(mutated)
+    monkeypatch.setattr(check_pdm_ci_scripts, "RELEASE_WORKFLOW", path)
+    with (ROOT / "pyproject.toml").open("rb") as source:
+        project = tomllib.load(source)
+
+    failures = check_pdm_ci_scripts._release_workflow_failures(project)
+
+    assert any("verifier before" in failure for failure in failures)
 
 
 def test_release_builder_uses_declared_exact_tools_and_supported_targets() -> None:
@@ -497,6 +1299,16 @@ def test_release_builder_uses_declared_exact_tools_and_supported_targets() -> No
     for tool in expected_tools:
         assert workflow.count(f'"{tool}"') == 1
         assert install_step < workflow.index(f'"{tool}"') < builder
+    normalized_install = " ".join(workflow[install_step:builder].split())
+    assert (
+        "python -m pip download --isolated --no-deps --only-binary=:all: "
+        '--dest "$ziglang_wheelhouse" "ziglang==0.17.0"' in normalized_install
+    )
+    assert (
+        "python migration/scripts/verify_ziglang_build_tool.py "
+        '"$ziglang_wheelhouse"' in normalized_install
+    )
+    assert "python -m pip install --isolated --no-deps --no-index" in normalized_install
     assert "--only-binary=:all: packaging" not in workflow
     expected_cells = {
         "manylinux-x86_64": (
@@ -600,6 +1412,26 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
     }
 
     workflow = (ROOT / ".github/workflows/rust-crate-release-candidate.yml").read_text()
+    header = workflow.split("\njobs:", 1)[0]
+    assert header == check_pdm_ci_scripts.EXPECTED_RUST_CRATE_WORKFLOW_HEADER
+    assert (
+        check_pdm_ci_scripts._nonpublishing_workflow_security_failures(
+            "Rust crate workflow", workflow
+        )
+        == []
+    )
+    assert 'PYTHON_PREVIEW_VERSION: "0.9.0"' in workflow
+    assert 'RUST_PREVIEW_VERSION: "0.9.0"' in workflow
+    assert workflow.count("Verify stable versions and exact internal pins") == 1
+    assert "Verify preview versions and exact internal pins" not in workflow
+    assert workflow.count("--channel stable") == 2
+    assert "--channel preview" not in workflow
+    assert workflow.count("publish_crate_archives.py") == 1
+    assert "--execute" not in workflow
+    assert "CARGO_REGISTRY_TOKEN" not in workflow
+    assert "environment:" not in workflow
+    assert "id-token:" not in workflow
+    assert "permissions:\n  contents: read" in workflow
     assert "Verify clean no-lock Rust 1.87 consumer resolution" in workflow
     assert 'test ! -e "$consumer/Cargo.lock"' in workflow
     assert 'rustc --version | grep -F "rustc 1.87.0"' in workflow
@@ -635,27 +1467,55 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
     assert "adam_core_rs_kernel_data = { path =" in workflow
 
     python_publisher = (ROOT / ".github/workflows/publish.yml").read_text()
+    assert python_publisher.count("        default: 0.9.0") == 1
+    assert 'RUST_PREVIEW_VERSION: "0.9.0"' in python_publisher
+    assert "RUST_SOURCE_VERSION" not in python_publisher
+    assert (
+        hashlib.sha256(python_publisher.encode()).hexdigest()
+        == check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256["publish.yml"]
+    )
     assert "testpypi" not in python_publisher.lower()
     assert "to pypi" in python_publisher
     assert "name: pypi" in python_publisher
     assert "prepare_pypi_upload.py" in python_publisher
     assert "packages-dir: upload-dist/" in python_publisher
     assert "skip-existing" not in python_publisher
+    assert 'test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"' in python_publisher
+    assert (
+        'test "$(jq -r .head_sha <<<"$RUN_JSON")" = "$EXPECTED_SHA"' in python_publisher
+    )
+    assert (
+        'test "$(jq -r .name <<<"$RUN_JSON")" = "Release candidate wheel matrix"'
+        in python_publisher
+    )
+    assert "build_release_wheel.py" not in python_publisher
     assert (
         "pypa/gh-action-pypi-publish@"
         "dc37677b2e1c63e2034f94d8a5b11f265b73ba33" in python_publisher
     )
 
     publisher = (ROOT / ".github/workflows/publish-crates.yml").read_text()
-    assert "default: 0.8.0" in publisher
-    assert 'PYTHON_SOURCE_VERSION: "0.8.0"' in publisher
+    assert (
+        hashlib.sha256(publisher.encode()).hexdigest()
+        == check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256["publish-crates.yml"]
+    )
+    assert publisher.count("        default: 0.9.0") == 1
+    assert 'PYTHON_SOURCE_VERSION: "0.9.0"' in publisher
     assert "environment: crates-io" in publisher
-    assert "--channel stable" in publisher
+    assert publisher.count("--channel stable") == 3
+    assert publisher.count("--execute") == 1
+    assert "cargo package" not in publisher
     assert (
         "rust-lang/crates-io-auth-action@"
         "c6f97d42243bad5fab37ca0427f495c86d5b1a18" in publisher
     )
     assert 'test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"' in publisher
+    assert 'test "$(jq -r .head_sha <<<"$RUN_JSON")" = "$EXPECTED_SHA"' in publisher
+    assert (
+        'test "$(jq -r .name <<<"$RUN_JSON")" = "Rust crate release candidate"'
+        in publisher
+    )
+    assert check_pdm_ci_scripts._stable_publication_failures() == []
 
 
 def test_downstream_assist_build_patches_only_current_core_crates(
@@ -1182,13 +2042,14 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     assert "c06164a18e8d90d8bf83d7ab58e479dc97e1be41" not in tier1
     assert "ADAM_ASSIST_REF: ${{ inputs.adam_assist_ref }}" in tier1
     assert "ref: ${{ env.ADAM_ASSIST_REF }}" in tier1
+    assert "repository: B612-Asteroid-Institute/adam-assist" in tier1
     assert tier1.count('[[ "$ADAM_ASSIST_REF" =~ ^[0-9a-f]{40}$ ]]') == 1
     assert 'test "$(git -C dependent rev-parse HEAD)" = "$ADAM_ASSIST_REF"' in tier1
     syntax_name = "Validate requested dependent revision syntax"
     checkout_name = "Checkout requested dependent revision"
     revision_name = "Verify exact dependent revision"
     install_name = "Install test and exact build dependencies"
-    metadata_name = "Verify dependent declares Core 0.8 compatibility"
+    metadata_name = "Verify dependent declares Core 0.9 compatibility"
     assert (
         tier1.index(syntax_name)
         < tier1.index(checkout_name)
@@ -1200,7 +2061,7 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     metadata_block = tier1[metadata_start:metadata_end]
     assert "pdm run python - <<'PY'" in metadata_block
     assert "\n          python - <<'PY'" not in metadata_block
-    assert 'Version("0.8.0") in core[0].specifier' in metadata_block
+    assert 'Version("0.9.0") in core[0].specifier' in metadata_block
     assert "dependent/pyproject.toml" in metadata_block
     assert "adam-assist" not in normal_ci
     assert "adam_assist" not in normal_ci
@@ -1231,7 +2092,7 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     assert "Verify Core test environment candidate installations" in tier1
     assert 'test_python="$(pdm info --python)"' in tier1
     assert (
-        tier1.count('assert version("adam-core") == adam_core.__version__ == "0.8.0"')
+        tier1.count('assert version("adam-core") == adam_core.__version__ == "0.9.0"')
         == 2
     )
     assert tier1.count('assert version("adam-assist") == assist_version') == 2
@@ -1276,7 +2137,7 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     assert "Prepare compatible ASSIST lock for Core candidate" not in release_matrix
     assert helper_command not in release_matrix
     assert "[patch.crates-io]" not in release_matrix
-    assert 'version("adam-core") == adam_core.__version__ == "0.8.0"' in tier1
+    assert 'version("adam-core") == adam_core.__version__ == "0.9.0"' in tier1
 
     coords_manifest = (ROOT / "rust/adam_core_rs_coords/Cargo.toml").read_text()
     native_module = (ROOT / "rust/adam_core_py/src/lib.rs").read_text()
@@ -1291,10 +2152,13 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     for documentation in (packaging_notes, release_notes):
         assert "Arrow 58" in documentation
         assert "0.8.0" in documentation
+        assert "0.9.0" in documentation
     release_order = release_notes.split("Release order\n-------------\n", 1)[1]
     assert "adam_assist_ref" not in release_order
+    assert "B612-Asteroid-Institute/adam-assist" in release_order
     first_release_step = release_order.split("#.", 1)[1].lstrip()
-    assert first_release_step.startswith("accept the exact 0.8.0 source candidate")
+    assert first_release_step.startswith("accept the exact 0.9.0 source candidate")
+    assert "B612 Asteroid Institute release-owner" in release_notes
     assert 'version("adam-assist") == assist_version' in tier1
 
     for workflow in workflows.glob("*.yml"):
