@@ -3,7 +3,9 @@
 //! the returned arrays; grouping, circular longitude statistics, weighted
 //! means/covariances, and magnitude reductions all execute here.
 
-use adam_core_rs_coords::weighted_covariance_flat;
+use adam_core_rs_coords::{
+    weighted_covariance_flat, weighted_covariance_flat_with_periodic_dimension,
+};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -78,12 +80,13 @@ fn collapse_covariances(inputs: &CollapseCovarianceInputs) -> (Vec<f64>, Option<
             .iter()
             .flat_map(|&index| inputs.variant_values[index].iter().copied())
             .collect();
-        let covariance = weighted_covariance_flat(
+        let covariance = weighted_covariance_flat_with_periodic_dimension(
             &inputs.orbit_means[row],
             &samples,
             &weights,
             indices.len(),
             6,
+            (1, 360.0),
         );
         covariances[row * 36..(row + 1) * 36].copy_from_slice(&covariance);
         if let (Some(aberrated_means), Some(aberrated_out), Some(aberrated_values)) = (

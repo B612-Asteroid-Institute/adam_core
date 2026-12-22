@@ -196,7 +196,9 @@ pub use residuals::{
 };
 
 pub mod weighted;
-pub use weighted::{weighted_covariance_flat, weighted_mean_flat};
+pub use weighted::{
+    weighted_covariance_flat, weighted_covariance_flat_with_periodic_dimension, weighted_mean_flat,
+};
 
 pub mod variant_sampling;
 pub use variant_sampling::{
