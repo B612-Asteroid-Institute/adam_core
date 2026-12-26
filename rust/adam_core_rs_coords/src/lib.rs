@@ -87,10 +87,10 @@ mod veres2017;
 
 pub mod cmc2003;
 pub use cmc2003::{
-    cmc2003_apparitions, cmc2003_expected_residual_chi2, cmc2003_select, Cmc2003Flag,
-    Cmc2003Selection, Cmc2003SelectionOptions, CMC2003_APPARITION_GAP_DAYS, CMC2003_CHI2_FRAC,
-    CMC2003_CHI2_RECOVER, CMC2003_CHI2_REJECT, CMC2003_MAX_ITERATIONS,
-    CMC2003_MAX_REJECTED_FRACTION, CMC2003_MIN_OBS, CMC2003_PSD_FLOOR_FRAC,
+    cmc2003_apparitions, cmc2003_expected_residual_chi2, cmc2003_expected_residual_chi2_params,
+    cmc2003_select, Cmc2003Flag, Cmc2003Selection, Cmc2003SelectionOptions,
+    CMC2003_APPARITION_GAP_DAYS, CMC2003_CHI2_FRAC, CMC2003_CHI2_RECOVER, CMC2003_CHI2_REJECT,
+    CMC2003_MAX_ITERATIONS, CMC2003_MAX_REJECTED_FRACTION, CMC2003_MIN_OBS, CMC2003_PSD_FLOOR_FRAC,
 };
 
 pub mod differential_correction;
@@ -155,11 +155,13 @@ pub use generic::{
 pub mod propagate;
 pub mod propagation;
 pub use propagation::{
-    candidate_orbit_batch, cmc2003_fit_barycentric, evaluate_orbit, fit_orbit_whitened_barycentric,
-    iod_fit, iterative_fit_barycentric, max_outliers, symmetric_eigen_6x6, AstrometrySnapshot,
-    Cmc2003FitConfig, Cmc2003FitOutput, CovarianceValidation, IodCandidateFailure,
-    IterativeFitConfig, IterativeFitOutput, JacobianMethod, OrbitGeometry, RefinedOutput,
-    RefinementConfig, WhitenedFitConfig, WhitenedFitOutput, DELTA_CHI2_WINDOW,
+    candidate_orbit_batch, cmc2003_fit_barycentric, estimate_diameter_km_from_h, evaluate_orbit,
+    fit_orbit_7d_a2_barycentric, fit_orbit_whitened_barycentric, iod_fit,
+    iterative_fit_barycentric, max_outliers, physical_a2_prior_sigma_au_day2, symmetric_eigen_6x6,
+    yarkovsky_nongrav_batch, yarkovsky_nongrav_row, A2FitAcceptancePolicy, A2FitOutput,
+    AstrometrySnapshot, Cmc2003FitConfig, Cmc2003FitOutput, CovarianceValidation,
+    IodCandidateFailure, IterativeFitConfig, IterativeFitOutput, JacobianMethod, OrbitGeometry,
+    RefinedOutput, RefinementConfig, WhitenedFitConfig, WhitenedFitOutput, DELTA_CHI2_WINDOW,
 };
 pub use propagation::{
     generate_ephemeris, generate_ephemeris_barycentric, generate_ephemeris_translated,
