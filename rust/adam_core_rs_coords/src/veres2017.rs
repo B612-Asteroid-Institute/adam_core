@@ -198,9 +198,9 @@ fn apply_veres_model(
 /// variance is left as is unless `fill_missing` is set, in which case it is
 /// replaced by the VFC2017 variance.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct VeresFloorModel {
-    pub(crate) lookup: VeresSigmaLookup,
-    pub(crate) fill_missing: bool,
+pub struct VeresFloorModel {
+    pub lookup: VeresSigmaLookup,
+    pub fill_missing: bool,
 }
 
 impl ObservationUncertaintyModel for VeresFloorModel {
@@ -237,8 +237,8 @@ impl ObservationUncertaintyModel for VeresFloorModel {
 /// RA/Dec cross-term is set to exactly +0.0 since the table carries no
 /// correlation.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct VeresReplaceModel {
-    pub(crate) lookup: VeresSigmaLookup,
+pub struct VeresReplaceModel {
+    pub lookup: VeresSigmaLookup,
 }
 
 impl ObservationUncertaintyModel for VeresReplaceModel {
