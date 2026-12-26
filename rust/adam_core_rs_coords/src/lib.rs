@@ -36,7 +36,13 @@ pub use efcc18::{
     EFCC18_N_COMPONENTS, EFCC18_N_TILES, MPC_ASTCAT_TO_EFCC18,
 };
 
-mod observation_uncertainty;
+pub mod observation_uncertainty;
+pub use observation_uncertainty::{
+    BiasTable, BiasTableRow, CalibratedDetectionAstrometry, Efcc18DebiasModel,
+    EmpiricalCovarianceMode, EmpiricalCovarianceModel, NightBatchDeweightingModel,
+    ObservationUncertaintyModel, OrbitDeterminationAstrometry, PerDetectionAstrometryCalibrator,
+    PerformanceWeightedModel, RawDetectionAstrometry, SigmaFloorModel,
+};
 mod od_algorithms;
 mod od_batch;
 mod od_config;
@@ -83,7 +89,10 @@ pub use od_config::{
     CORE_OD_V1, EFCC18_BIAS_RESOURCE, V2_FULL_RESOURCE, V2_SIGMA_FILL_RESOURCE,
 };
 
-mod veres2017;
+pub mod veres2017;
+pub use veres2017::{
+    SigmaFillModel, VeresFloorModel, VeresReplaceModel, VeresSigmaLookup, VeresSigmaRow,
+};
 
 pub mod cmc2003;
 pub use cmc2003::{
