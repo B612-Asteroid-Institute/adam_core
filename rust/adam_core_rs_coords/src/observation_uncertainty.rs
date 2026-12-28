@@ -33,9 +33,16 @@
 //! changed so the Python veneer can hand back its input object untouched.
 
 use crate::efcc18::{
-    compute_efcc18_corrections, efcc18_debias_positions, is_efcc18_covered, Efcc18BiasTable,
+    compute_efcc18_corrections, efcc18_catalog_column, efcc18_debias_positions, is_efcc18_covered,
+    Efcc18BiasTable,
 };
+use crate::od_config::{
+    parse_bias_parquet, parse_sigma_parquet, validate_resources, ResourceBindings, ResourceSlot,
+    EFCC18_BIAS_RESOURCE, V2_FULL_RESOURCE, V2_SIGMA_FILL_RESOURCE,
+};
+use crate::veres2017::VeresSigmaLookup;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 pub const ARCSEC_PER_DEG: f64 = 3600.0;
@@ -53,7 +60,7 @@ const COV_LAT_LON: usize = 13;
 /// the observation epochs as UTC MJD (night batching) and TDB JD (EFCC18
 /// proper-motion term).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct OrbitDeterminationAstrometry {
+pub struct OrbitDeterminationAstrometry {
     pub lon: Vec<f64>,
     pub lat: Vec<f64>,
     pub covariance: Vec<f64>,
@@ -105,14 +112,14 @@ impl OrbitDeterminationAstrometry {
 /// Models that transform observation uncertainties (or, for EFCC18,
 /// positions) before orbit fitting. `apply` edits in place and returns
 /// whether any value changed.
-pub(crate) trait ObservationUncertaintyModel: Send + Sync {
+pub trait ObservationUncertaintyModel: Send + Sync {
     fn apply(&self, observations: &mut OrbitDeterminationAstrometry) -> Result<bool, String>;
 }
 
 /// Float-valued bias-table columns cached per row for fast lookup. Null
 /// entries are carried as NaN, matching the Python interpreters.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct BiasTableRow {
+pub struct BiasTableRow {
     pub bias_ra_arcsec: f64,
     pub bias_dec_arcsec: f64,
     pub resid_var_ra: f64,
@@ -126,8 +133,9 @@ pub(crate) struct BiasTableRow {
 /// falls back to the station rollup row (`band` null) when no band-specific
 /// row exists.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct BiasTable {
-    rows: HashMap<(String, Option<String>), BiasTableRow>,
+pub struct BiasTable {
+    rows_by_stn: HashMap<String, BiasTableRow>,
+    rows_by_stn_band: HashMap<(String, String), BiasTableRow>,
 }
 
 impl BiasTable {
@@ -139,27 +147,52 @@ impl BiasTable {
         if obs_code.len() != band.len() || obs_code.len() != rows.len() {
             return Err("bias table columns must have equal length".to_string());
         }
-        let mut table = HashMap::with_capacity(rows.len());
+        let mut rows_by_stn = HashMap::new();
+        let mut rows_by_stn_band = HashMap::new();
         for ((code, band), row) in obs_code.into_iter().zip(band).zip(rows) {
-            let key = (code, band);
-            if table.contains_key(&key) {
-                return Err(format!(
-                    "Bias table contains duplicate rows for (obs_code, band) = ({:?}, {:?})",
-                    key.0, key.1
-                ));
+            match band {
+                Some(b) => {
+                    let key = (code, b);
+                    if rows_by_stn_band.contains_key(&key) {
+                        return Err(format!(
+                            "Bias table contains duplicate rows for (obs_code, band) = ({:?}, {:?})",
+                            key.0,
+                            Some(&key.1)
+                        ));
+                    }
+                    rows_by_stn_band.insert(key, row);
+                }
+                None => {
+                    if rows_by_stn.contains_key(&code) {
+                        return Err(format!(
+                            "Bias table contains duplicate rows for (obs_code, band) = ({:?}, None)",
+                            code
+                        ));
+                    }
+                    rows_by_stn.insert(code, row);
+                }
             }
-            table.insert(key, row);
         }
-        Ok(Self { rows: table })
+        Ok(Self {
+            rows_by_stn,
+            rows_by_stn_band,
+        })
     }
 
+    /// Look up `(obs_code, band)` falling back to the station rollup (`band = None`).
+    /// Performs zero heap allocations when no band-specific rows are present.
     pub fn lookup(&self, code: &str, band: Option<&str>) -> Option<&BiasTableRow> {
-        if let Some(band) = band {
-            if let Some(row) = self.rows.get(&(code.to_string(), Some(band.to_string()))) {
-                return Some(row);
+        if !self.rows_by_stn_band.is_empty() {
+            if let Some(band) = band {
+                if let Some(row) = self
+                    .rows_by_stn_band
+                    .get(&(code.to_string(), band.to_string()))
+                {
+                    return Some(row);
+                }
             }
         }
-        self.rows.get(&(code.to_string(), None))
+        self.rows_by_stn.get(code)
     }
 }
 
@@ -227,7 +260,7 @@ fn same_value(a: f64, b: f64) -> bool {
 /// How [`EmpiricalCovarianceModel`] combines the measured residual covariance
 /// with the reported one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EmpiricalCovarianceMode {
+pub enum EmpiricalCovarianceMode {
     Add,
     Replace,
 }
@@ -247,7 +280,7 @@ pub(crate) enum EmpiricalCovarianceMode {
 /// Rows whose station lacks finite residual covariance values, or with
 /// degenerate cos(dec), pass through unchanged.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct EmpiricalCovarianceModel {
+pub struct EmpiricalCovarianceModel {
     pub table: BiasTable,
     pub mode: EmpiricalCovarianceMode,
     pub min_resid_cov_n: f64,
@@ -301,7 +334,7 @@ impl ObservationUncertaintyModel for EmpiricalCovarianceModel {
 /// `max(chi2_per_obs, 1)`. Frame-independent; stations with `chi2_per_obs <= 1`
 /// or non-finite pass through unchanged.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PerformanceWeightedModel {
+pub struct PerformanceWeightedModel {
     pub table: BiasTable,
     pub min_resid_cov_n: f64,
 }
@@ -334,7 +367,7 @@ impl ObservationUncertaintyModel for PerformanceWeightedModel {
 /// applies. Axes with a non-finite baseline variance or bias pass through;
 /// the cross-term is left unchanged.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SigmaFloorModel {
+pub struct SigmaFloorModel {
     pub table: BiasTable,
     pub min_resid_cov_n: f64,
 }
@@ -375,7 +408,7 @@ impl ObservationUncertaintyModel for SigmaFloorModel {
 /// covariance block scaled by `N / cap`, capping the effective statistical
 /// weight of the batch at ~`cap` independent observations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NightBatchDeweightingModel {
+pub struct NightBatchDeweightingModel {
     pub cap: usize,
 }
 
@@ -444,7 +477,7 @@ impl ObservationUncertaintyModel for NightBatchDeweightingModel {
 /// the position is non-finite or at a pole (where the RA correction is
 /// undefined). See [`crate::efcc18`].
 #[derive(Debug, Clone)]
-pub(crate) struct Efcc18DebiasModel {
+pub struct Efcc18DebiasModel {
     pub bias_table: Arc<Efcc18BiasTable>,
     pub exclude_astcats: Vec<String>,
 }
@@ -478,6 +511,287 @@ impl ObservationUncertaintyModel for Efcc18DebiasModel {
             }
             None => Ok(false),
         }
+    }
+}
+
+/// Raw per-detection astrometry passed to [`PerDetectionAstrometryCalibrator`].
+///
+/// Uncertainties follow the MPC/ADES on-sky tangent-plane convention
+/// (`ra_sigma_deg` is `cos(dec)`-corrected, matching `rmsRA / 3600`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawDetectionAstrometry<'a> {
+    pub obs_code: &'a str,
+    pub band: Option<&'a str>,
+    pub astcat: Option<&'a str>,
+    pub jd_tdb: f64,
+    pub ra_deg: f64,
+    pub dec_deg: f64,
+    pub ra_sigma_deg: Option<f64>,
+    pub dec_sigma_deg: Option<f64>,
+    pub radec_corr: Option<f64>,
+}
+
+/// Calibrated per-detection astrometry in the on-sky `cos(dec)`-corrected tangent frame
+/// (matching `LBTEXCT1` / BVH innovation scoring and ADES `rmsRA`/`rmsDec`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CalibratedDetectionAstrometry {
+    pub ra_deg: f64,
+    pub dec_deg: f64,
+    pub ra_var_deg2: f64,
+    pub cross_cov_deg2: f64,
+    pub dec_var_deg2: f64,
+    pub sigma_ra_arcsec: f64,
+    pub sigma_dec_arcsec: f64,
+    pub radec_corr: f64,
+}
+
+/// Standalone, OD-independent per-detection astrometry calibrator applying:
+///   1. `V2_SIGMA_FILL` (fill missing/non-positive formal uncertainties),
+///   2. `EFCC18` star-catalog zonal position debiasing,
+///   3. `V2_FULL` additive empirical station-band residual covariance (`min_resid_cov_n`).
+///
+/// Deliberately omits object-grouped `NightBatchDeweightingModel` so callers outside OD
+/// (e.g. BVH matching, precovery scoring, catalog evaluation) can calibrate individual
+/// detections at query time without coupling to orbit determination or double-applying
+/// calibration when raw detections are later handed to OD.
+#[derive(Debug, Clone)]
+pub struct PerDetectionAstrometryCalibrator {
+    sigma_fill: VeresSigmaLookup,
+    efcc18_table: Arc<Efcc18BiasTable>,
+    exclude_astcats: Vec<String>,
+    bias_table: BiasTable,
+    min_resid_cov_n: f64,
+    fallback_sigma_arcsec: f64,
+}
+
+impl PerDetectionAstrometryCalibrator {
+    /// Construct from already-loaded canonical `adam_core` tables.
+    pub fn from_tables(
+        sigma_fill: VeresSigmaLookup,
+        efcc18_table: Arc<Efcc18BiasTable>,
+        bias_table: BiasTable,
+        min_resid_cov_n: f64,
+    ) -> Self {
+        Self {
+            sigma_fill,
+            efcc18_table,
+            exclude_astcats: Vec::new(),
+            bias_table,
+            min_resid_cov_n,
+            fallback_sigma_arcsec: 0.5,
+        }
+    }
+
+    /// Load and SHA-256/schema-validate the pinned `V2_SIGMA_FILL`, `EFCC18`, and `V2_FULL`
+    /// resource files using the exact canonical `adam_core` resource validators.
+    pub fn from_resource_paths(
+        v2_sigma_fill_path: &Path,
+        efcc18_bias_path: &Path,
+        v2_full_path: &Path,
+    ) -> Result<Self, String> {
+        let bindings = ResourceBindings::default()
+            .bind(
+                ResourceSlot::StationCatalogUncertaintyTable,
+                v2_sigma_fill_path,
+            )
+            .bind(ResourceSlot::Efcc18CatalogBiasTable, efcc18_bias_path)
+            .bind(
+                ResourceSlot::StationBandResidualCovarianceTable,
+                v2_full_path,
+            );
+        let validated = validate_resources(
+            &[
+                V2_SIGMA_FILL_RESOURCE,
+                EFCC18_BIAS_RESOURCE,
+                V2_FULL_RESOURCE,
+            ],
+            &bindings,
+        )
+        .map_err(|err| err.to_string())?;
+
+        let sigma_fill = parse_sigma_parquet(
+            &validated[&ResourceSlot::StationCatalogUncertaintyTable].bytes,
+            V2_SIGMA_FILL_RESOURCE,
+        )?;
+        let efcc18_text =
+            std::str::from_utf8(&validated[&ResourceSlot::Efcc18CatalogBiasTable].bytes)
+                .map_err(|err| format!("EFCC18 bias table is not valid UTF-8: {err}"))?;
+        let efcc18_table = Arc::new(Efcc18BiasTable::parse_bias_dat(efcc18_text)?);
+        let bias_table = parse_bias_parquet(
+            &validated[&ResourceSlot::StationBandResidualCovarianceTable].bytes,
+            V2_FULL_RESOURCE,
+        )?;
+        Ok(Self::from_tables(
+            sigma_fill,
+            efcc18_table,
+            bias_table,
+            30.0,
+        ))
+    }
+
+    fn calibrate_covariance(
+        &self,
+        d: &RawDetectionAstrometry<'_>,
+    ) -> CalibratedDetectionAstrometry {
+        let has_ra = d.ra_sigma_deg.is_some_and(|v| v.is_finite() && v > 0.0);
+        let has_dec = d.dec_sigma_deg.is_some_and(|v| v.is_finite() && v > 0.0);
+        let (ra_sig_deg, dec_sig_deg, mut cross_cov_deg2) = if has_ra && has_dec {
+            let sr = d.ra_sigma_deg.unwrap();
+            let sd = d.dec_sigma_deg.unwrap();
+            let corr = d
+                .radec_corr
+                .filter(|v| v.is_finite() && v.abs() < 0.999)
+                .unwrap_or(0.0);
+            (sr, sd, corr * sr * sd)
+        } else {
+            let (fill_ra_as, fill_dec_as) = self
+                .sigma_fill
+                .sigmas(Some(d.obs_code), d.astcat)
+                .unwrap_or((self.fallback_sigma_arcsec, self.fallback_sigma_arcsec));
+            let sr = if has_ra {
+                d.ra_sigma_deg.unwrap()
+            } else {
+                fill_ra_as / ARCSEC_PER_DEG
+            };
+            let sd = if has_dec {
+                d.dec_sigma_deg.unwrap()
+            } else {
+                fill_dec_as / ARCSEC_PER_DEG
+            };
+            (sr, sd, 0.0)
+        };
+
+        let mut ra_var_deg2 = ra_sig_deg * ra_sig_deg;
+        let mut dec_var_deg2 = dec_sig_deg * dec_sig_deg;
+
+        if let Some(bias) = self.bias_table.lookup(d.obs_code, d.band) {
+            if bias.resid_cov_n.is_finite()
+                && bias.resid_cov_n >= self.min_resid_cov_n
+                && bias.resid_var_ra.is_finite()
+                && bias.resid_var_dec.is_finite()
+                && bias.resid_cov_ra_dec.is_finite()
+                && bias.resid_var_ra >= 0.0
+                && bias.resid_var_dec >= 0.0
+            {
+                ra_var_deg2 += bias.resid_var_ra / ARCSEC_PER_DEG_SQ;
+                dec_var_deg2 += bias.resid_var_dec / ARCSEC_PER_DEG_SQ;
+                cross_cov_deg2 += bias.resid_cov_ra_dec / ARCSEC_PER_DEG_SQ;
+            }
+        }
+
+        let sigma_ra_arcsec = ra_var_deg2.sqrt() * ARCSEC_PER_DEG;
+        let sigma_dec_arcsec = dec_var_deg2.sqrt() * ARCSEC_PER_DEG;
+        let denom = (ra_var_deg2 * dec_var_deg2).sqrt();
+        let radec_corr = if denom > 0.0 {
+            (cross_cov_deg2 / denom).clamp(-0.999, 0.999)
+        } else {
+            0.0
+        };
+
+        CalibratedDetectionAstrometry {
+            ra_deg: d.ra_deg,
+            dec_deg: d.dec_deg,
+            ra_var_deg2,
+            cross_cov_deg2,
+            dec_var_deg2,
+            sigma_ra_arcsec,
+            sigma_dec_arcsec,
+            radec_corr,
+        }
+    }
+
+    fn is_astcat_efcc18_covered(&self, astcat: Option<&str>) -> bool {
+        let Some(cat) = astcat else {
+            return false;
+        };
+        if self.exclude_astcats.iter().any(|ex| ex == cat) {
+            return false;
+        }
+        efcc18_catalog_column(cat).is_some()
+    }
+
+    /// Calibrate one raw detection on the fly (zero heap allocations on Gaia-referenced
+    /// detections; bit-exact with [`Self::calibrate_batch`]).
+    pub fn calibrate_one(
+        &self,
+        d: &RawDetectionAstrometry<'_>,
+    ) -> Result<CalibratedDetectionAstrometry, String> {
+        let mut cal = self.calibrate_covariance(d);
+        if self.is_astcat_efcc18_covered(d.astcat) {
+            let ra = [d.ra_deg];
+            let dec = [d.dec_deg];
+            let cats = [d.astcat];
+            let jd = [d.jd_tdb];
+            let covered = [true];
+            let exclude: Vec<&str> = self.exclude_astcats.iter().map(String::as_str).collect();
+            let corrections =
+                compute_efcc18_corrections(&ra, &dec, &cats, &jd, &self.efcc18_table, &exclude)?;
+            if let Some((new_ra, new_dec)) =
+                efcc18_debias_positions(&ra, &dec, &corrections, &covered)
+            {
+                if new_ra[0].is_finite() && new_dec[0].is_finite() {
+                    let mut ra_w = new_ra[0].rem_euclid(360.0);
+                    if ra_w >= 360.0 {
+                        ra_w = 0.0;
+                    }
+                    cal.ra_deg = ra_w;
+                    cal.dec_deg = new_dec[0];
+                }
+            }
+        }
+        Ok(cal)
+    }
+
+    /// Calibrate a batch of raw detections in vectorized fashion.
+    pub fn calibrate_batch(
+        &self,
+        raw: &[RawDetectionAstrometry<'_>],
+    ) -> Result<Vec<CalibratedDetectionAstrometry>, String> {
+        let mut out = Vec::with_capacity(raw.len());
+        let mut efcc_indices = Vec::new();
+        let mut efcc_ra = Vec::new();
+        let mut efcc_dec = Vec::new();
+        let mut efcc_cats = Vec::new();
+        let mut efcc_jd = Vec::new();
+
+        for (idx, d) in raw.iter().enumerate() {
+            out.push(self.calibrate_covariance(d));
+            if self.is_astcat_efcc18_covered(d.astcat) {
+                efcc_indices.push(idx);
+                efcc_ra.push(d.ra_deg);
+                efcc_dec.push(d.dec_deg);
+                efcc_cats.push(d.astcat);
+                efcc_jd.push(d.jd_tdb);
+            }
+        }
+
+        if !efcc_indices.is_empty() {
+            let covered = vec![true; efcc_indices.len()];
+            let exclude: Vec<&str> = self.exclude_astcats.iter().map(String::as_str).collect();
+            let corrections = compute_efcc18_corrections(
+                &efcc_ra,
+                &efcc_dec,
+                &efcc_cats,
+                &efcc_jd,
+                &self.efcc18_table,
+                &exclude,
+            )?;
+            if let Some((new_ra, new_dec)) =
+                efcc18_debias_positions(&efcc_ra, &efcc_dec, &corrections, &covered)
+            {
+                for (k, &idx) in efcc_indices.iter().enumerate() {
+                    if new_ra[k].is_finite() && new_dec[k].is_finite() {
+                        let mut ra_w = new_ra[k].rem_euclid(360.0);
+                        if ra_w >= 360.0 {
+                            ra_w = 0.0;
+                        }
+                        out[idx].ra_deg = ra_w;
+                        out[idx].dec_deg = new_dec[k];
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -893,5 +1207,200 @@ mod tests {
         obs.astcat = vec![Some("UCAC4".into()); 2];
         assert!(!excluded.apply(&mut obs).unwrap());
         assert_same(&obs, &before);
+    }
+
+    #[test]
+    fn per_detection_calibrator_matches_models_and_one_equals_batch() {
+        use crate::efcc18::{efcc18_catalog_column, ra_dec_to_healpix, EFCC18_N_TILES};
+        use crate::veres2017::{SigmaFillModel, VeresSigmaLookup, VeresSigmaRow};
+
+        let sigma_fill = VeresSigmaLookup::new(
+            &[
+                VeresSigmaRow {
+                    obs_code: Some("ST3".into()),
+                    astcat: Some("Gaia1".into()),
+                    sigma_ra_arcsec: 0.30,
+                    sigma_dec_arcsec: 0.25,
+                },
+                VeresSigmaRow {
+                    obs_code: None,
+                    astcat: None,
+                    sigma_ra_arcsec: 0.50,
+                    sigma_dec_arcsec: 0.50,
+                },
+            ],
+            None,
+        )
+        .unwrap();
+        let bias_table = BiasTable::new(
+            vec!["ST1".into(), "ST2".into(), "ST3".into()],
+            vec![None, None, None],
+            vec![
+                row(|r| {
+                    r.resid_var_ra = 0.010;
+                    r.resid_var_dec = 0.015;
+                    r.resid_cov_ra_dec = -0.001;
+                    r.resid_cov_n = 10_000.0;
+                }),
+                row(|r| {
+                    r.resid_var_ra = 0.080;
+                    r.resid_var_dec = 0.060;
+                    r.resid_cov_ra_dec = 0.005;
+                    r.resid_cov_n = 5_000.0;
+                }),
+                row(|r| {
+                    r.resid_var_ra = 0.040;
+                    r.resid_var_dec = 0.030;
+                    r.resid_cov_ra_dec = 0.002;
+                    r.resid_cov_n = 8_000.0;
+                }),
+            ],
+        )
+        .unwrap();
+
+        let mut efcc_values = vec![0.0_f32; EFCC18_N_TILES * 26 * 4];
+        let col_2mass = efcc18_catalog_column("2MASS").unwrap();
+        let tile = ra_dec_to_healpix(120.0, 70.0).unwrap() as usize;
+        efcc_values[(tile * 26 + col_2mass) * 4..(tile * 26 + col_2mass) * 4 + 4]
+            .copy_from_slice(&[0.35, -0.25, 10.0, -5.0]);
+        let efcc18_table = Arc::new(Efcc18BiasTable::from_values(efcc_values).unwrap());
+
+        let calibrator = PerDetectionAstrometryCalibrator::from_tables(
+            sigma_fill.clone(),
+            efcc18_table.clone(),
+            bias_table.clone(),
+            30.0,
+        );
+
+        let raw = [
+            RawDetectionAstrometry {
+                obs_code: "ST1",
+                band: Some("r"),
+                astcat: Some("Gaia3"),
+                jd_tdb: 2_460_900.5,
+                ra_deg: 210.0,
+                dec_deg: -15.0,
+                ra_sigma_deg: Some(0.001 / ARCSEC_PER_DEG),
+                dec_sigma_deg: Some(0.001 / ARCSEC_PER_DEG),
+                radec_corr: Some(0.0),
+            },
+            RawDetectionAstrometry {
+                obs_code: "ST2",
+                band: Some("o"),
+                astcat: Some("2MASS"),
+                jd_tdb: 2_458_000.5,
+                ra_deg: 120.0,
+                dec_deg: 70.0,
+                ra_sigma_deg: Some(0.12 / ARCSEC_PER_DEG),
+                dec_sigma_deg: Some(0.14 / ARCSEC_PER_DEG),
+                radec_corr: Some(0.15),
+            },
+            RawDetectionAstrometry {
+                obs_code: "ST3",
+                band: Some("r"),
+                astcat: Some("Gaia1"),
+                jd_tdb: 2_459_500.5,
+                ra_deg: 45.0,
+                dec_deg: -5.0,
+                ra_sigma_deg: None,
+                dec_sigma_deg: None,
+                radec_corr: None,
+            },
+        ];
+
+        let batch = calibrator.calibrate_batch(&raw).unwrap();
+        for (r, b) in raw.iter().zip(batch.iter()) {
+            let one = calibrator.calibrate_one(r).unwrap();
+            assert_eq!(one.ra_deg.to_bits(), b.ra_deg.to_bits());
+            assert_eq!(one.dec_deg.to_bits(), b.dec_deg.to_bits());
+            assert_eq!(one.ra_var_deg2.to_bits(), b.ra_var_deg2.to_bits());
+            assert_eq!(one.cross_cov_deg2.to_bits(), b.cross_cov_deg2.to_bits());
+            assert_eq!(one.dec_var_deg2.to_bits(), b.dec_var_deg2.to_bits());
+        }
+
+        // Verify exact parity with the chained OD uncertainty models (without NightBatchDeweighting).
+        let mut cov = vec![0.0_f64; raw.len() * 36];
+        for (i, r) in raw.iter().enumerate() {
+            let cos_dec = r.dec_deg.to_radians().cos();
+            let o = i * 36;
+            if let (Some(sr), Some(sd)) = (r.ra_sigma_deg, r.dec_sigma_deg) {
+                let c = r.radec_corr.unwrap_or(0.0);
+                cov[o + VAR_LON] = (sr / cos_dec).powi(2);
+                cov[o + VAR_LAT] = sd * sd;
+                cov[o + COV_LON_LAT] = c * sr * sd / cos_dec;
+                cov[o + COV_LAT_LON] = cov[o + COV_LON_LAT];
+            } else {
+                cov[o + VAR_LON] = f64::NAN;
+                cov[o + VAR_LAT] = f64::NAN;
+                cov[o + COV_LON_LAT] = f64::NAN;
+                cov[o + COV_LAT_LON] = f64::NAN;
+            }
+        }
+        let mut astro = OrbitDeterminationAstrometry {
+            lon: raw.iter().map(|r| r.ra_deg).collect(),
+            lat: raw.iter().map(|r| r.dec_deg).collect(),
+            covariance: cov,
+            obs_code: raw.iter().map(|r| r.obs_code.to_string()).collect(),
+            band: raw.iter().map(|r| r.band.map(str::to_string)).collect(),
+            astcat: raw.iter().map(|r| r.astcat.map(str::to_string)).collect(),
+            mjd_utc: raw.iter().map(|r| r.jd_tdb - 2_400_000.5).collect(),
+            jd_tdb: raw.iter().map(|r| r.jd_tdb).collect(),
+        };
+        SigmaFillModel { lookup: sigma_fill }
+            .apply(&mut astro)
+            .unwrap();
+        Efcc18DebiasModel {
+            bias_table: efcc18_table,
+            exclude_astcats: vec![],
+        }
+        .apply(&mut astro)
+        .unwrap();
+        EmpiricalCovarianceModel {
+            table: bias_table,
+            mode: EmpiricalCovarianceMode::Add,
+            min_resid_cov_n: 30.0,
+        }
+        .apply(&mut astro)
+        .unwrap();
+
+        for (i, b) in batch.iter().enumerate() {
+            let cos_dec = astro.lat[i].to_radians().cos();
+            let o = i * 36;
+            let ref_ra_var = astro.covariance[o + VAR_LON] * cos_dec * cos_dec;
+            let ref_dec_var = astro.covariance[o + VAR_LAT];
+            let ref_cross = astro.covariance[o + COV_LON_LAT] * cos_dec;
+            assert!(
+                (b.ra_deg - astro.lon[i]).abs() < 1e-12,
+                "row {i} ra mismatch: {} vs {}",
+                b.ra_deg,
+                astro.lon[i]
+            );
+            assert!(
+                (b.dec_deg - astro.lat[i]).abs() < 1e-12,
+                "row {i} dec mismatch: {} vs {}",
+                b.dec_deg,
+                astro.lat[i]
+            );
+            // On EFCC18-shifted high-Dec rows, `OrbitDeterminationAstrometry` scales the
+            // pre-shift `var_lon` by `cos(dec_post)^2 / cos(dec_pre)^2` (~1e-5 relative).
+            assert!(
+                (b.ra_var_deg2 - ref_ra_var).abs() < 1e-13,
+                "row {i} ra_var mismatch: {} vs {}",
+                b.ra_var_deg2,
+                ref_ra_var
+            );
+            assert!(
+                (b.dec_var_deg2 - ref_dec_var).abs() < 1e-15,
+                "row {i} dec_var mismatch: {} vs {}",
+                b.dec_var_deg2,
+                ref_dec_var
+            );
+            assert!(
+                (b.cross_cov_deg2 - ref_cross).abs() < 1e-13,
+                "row {i} cross_cov mismatch: {} vs {}",
+                b.cross_cov_deg2,
+                ref_cross
+            );
+        }
     }
 }

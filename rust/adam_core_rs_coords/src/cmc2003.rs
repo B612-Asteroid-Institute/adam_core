@@ -134,14 +134,45 @@ pub fn cmc2003_expected_residual_chi2(
     selected: &[bool],
     psd_floor_frac: f64,
 ) -> Result<(Vec<f64>, BTreeSet<Cmc2003Flag>), String> {
+    cmc2003_expected_residual_chi2_params(
+        residuals,
+        jacobian,
+        covariance,
+        6,
+        selected,
+        psd_floor_frac,
+    )
+}
+
+/// General `n_params`-parameter version of [`cmc2003_expected_residual_chi2`]
+/// (e.g. `n_params = 6` for Cartesian state, `n_params = 7` for Cartesian state
+/// plus transverse non-gravitational acceleration `A2`).
+///
+/// `residuals` has shape `(N, 2)`, `jacobian` has row-major shape
+/// `(2N, n_params)`, and `covariance` (when `Some`) has row-major shape
+/// `(n_params, n_params)`.
+pub fn cmc2003_expected_residual_chi2_params(
+    residuals: &[f64],
+    jacobian: &[f64],
+    covariance: Option<&[f64]>,
+    n_params: usize,
+    selected: &[bool],
+    psd_floor_frac: f64,
+) -> Result<(Vec<f64>, BTreeSet<Cmc2003Flag>), String> {
+    if n_params == 0 {
+        return Err("n_params must be at least 1".to_string());
+    }
     let n = selected.len();
     if residuals.len() != 2 * n {
         return Err("residuals must have shape (N, 2)".to_string());
     }
     let mut flags = BTreeSet::new();
+    let expected_cov_len = n_params * n_params;
     let covariance = match covariance {
-        Some(values) if values.len() != 36 => {
-            return Err("covariance must have shape (6, 6)".to_string())
+        Some(values) if values.len() != expected_cov_len => {
+            return Err(format!(
+                "covariance must have shape ({n_params}, {n_params})"
+            ))
         }
         Some(values) if values.iter().all(|value| value.is_finite()) => Some(values),
         _ => {
@@ -149,29 +180,34 @@ pub fn cmc2003_expected_residual_chi2(
             None
         }
     };
-    if covariance.is_some() && jacobian.len() != 12 * n {
-        return Err("jacobian must have shape (2N, 6)".to_string());
+    if covariance.is_some() && jacobian.len() != 2 * n * n_params {
+        return Err(format!("jacobian must have shape (2N, {n_params})"));
     }
 
     let mut chi2 = vec![0.0_f64; n];
+    let mut jc0 = vec![0.0_f64; n_params];
+    let mut jc1 = vec![0.0_f64; n_params];
     for i in 0..n {
         let r = [residuals[2 * i], residuals[2 * i + 1]];
         // expected = I -/+ J_i C J_i^T
         let (mut a, mut b, mut d) = (1.0_f64, 0.0_f64, 1.0_f64);
         if let Some(c) = covariance {
-            let j0 = &jacobian[(2 * i) * 6..(2 * i + 1) * 6];
-            let j1 = &jacobian[(2 * i + 1) * 6..(2 * i + 2) * 6];
-            let mut jc0 = [0.0_f64; 6];
-            let mut jc1 = [0.0_f64; 6];
-            for col in 0..6 {
-                for k in 0..6 {
-                    jc0[col] += j0[k] * c[k * 6 + col];
-                    jc1[col] += j1[k] * c[k * 6 + col];
+            let j0 = &jacobian[(2 * i) * n_params..(2 * i + 1) * n_params];
+            let j1 = &jacobian[(2 * i + 1) * n_params..(2 * i + 2) * n_params];
+            for col in 0..n_params {
+                let mut s0 = 0.0_f64;
+                let mut s1 = 0.0_f64;
+                for k in 0..n_params {
+                    let c_kc = c[k * n_params + col];
+                    s0 += j0[k] * c_kc;
+                    s1 += j1[k] * c_kc;
                 }
+                jc0[col] = s0;
+                jc1[col] = s1;
             }
-            let p00: f64 = (0..6).map(|k| jc0[k] * j0[k]).sum();
-            let p01: f64 = (0..6).map(|k| jc0[k] * j1[k]).sum();
-            let p11: f64 = (0..6).map(|k| jc1[k] * j1[k]).sum();
+            let p00: f64 = (0..n_params).map(|k| jc0[k] * j0[k]).sum();
+            let p01: f64 = (0..n_params).map(|k| jc0[k] * j1[k]).sum();
+            let p11: f64 = (0..n_params).map(|k| jc1[k] * j1[k]).sum();
             if selected[i] {
                 a -= p00;
                 b -= p01;

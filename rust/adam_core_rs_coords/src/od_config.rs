@@ -1931,12 +1931,12 @@ impl OdProfile {
 }
 
 #[derive(Debug, Clone)]
-struct ValidatedResource {
-    identity: ValidatedResourceIdentity,
-    bytes: Vec<u8>,
+pub(crate) struct ValidatedResource {
+    pub(crate) identity: ValidatedResourceIdentity,
+    pub(crate) bytes: Vec<u8>,
 }
 
-fn validate_resources(
+pub(crate) fn validate_resources(
     requirements: &[ResourceRequirement],
     bindings: &ResourceBindings,
 ) -> Result<BTreeMap<ResourceSlot, ValidatedResource>, ResourceValidationError> {
@@ -2126,7 +2126,7 @@ fn float64<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a Float64Array, S
         .ok_or_else(|| format!("column {name} has wrong type"))
 }
 
-fn parse_sigma_parquet(
+pub(crate) fn parse_sigma_parquet(
     bytes: &[u8],
     requirement: ResourceRequirement,
 ) -> Result<VeresSigmaLookup, String> {
@@ -2152,7 +2152,10 @@ fn parse_sigma_parquet(
     VeresSigmaLookup::new(&rows, None)
 }
 
-fn parse_bias_parquet(bytes: &[u8], requirement: ResourceRequirement) -> Result<BiasTable, String> {
+pub(crate) fn parse_bias_parquet(
+    bytes: &[u8],
+    requirement: ResourceRequirement,
+) -> Result<BiasTable, String> {
     let batches = parquet_batches(bytes, requirement)?;
     let mut codes = Vec::with_capacity(requirement.row_count.unwrap_or(0));
     let mut bands = Vec::with_capacity(requirement.row_count.unwrap_or(0));

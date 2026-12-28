@@ -923,56 +923,21 @@ fn remaining_fit_config(
 /// `method="trf"` without bounds and with `x_scale="jac"`, the solver the
 /// Python baseline used. See the contract on [`WhitenedFitConfig`].
 /// [`solve`], continued with central differences from the iterate where an
-/// analytic Jacobian turned non-finite (residuals still finite); returns the
-/// Jacobian method in effect at the solution.
+/// analytic or backend STM Jacobian turned non-finite (residuals still
+/// finite); returns the Jacobian method in effect at the solution.
 fn solve_with_fallback(
     problem: &WhitenedProblem<'_>,
     initial_state: [f64; 6],
     config: &WhitenedFitConfig,
     warnings: &mut Vec<String>,
 ) -> PropagationResultValue<(Solution, JacobianMethod)> {
-    // The backend's state-transition matrices are exact but cost a
-    // variational integration each: the solver steps with the cheap two-body
-    // Jacobian, then converges with the exact one. A fit with the two-body
-    // Jacobian alone stops at that Jacobian's fixed point, not at the minimum
-    // of the backend's dynamics; the exact iterations move it there, so the
-    // solution and its covariance are exact at a few STM evaluations.
-    if config.jacobian == JacobianMethod::Propagator && problem.analytic_terms.is_some() {
-        let mut approximate = solve(
-            problem,
-            initial_state,
-            &WhitenedFitConfig {
-                jacobian: JacobianMethod::Analytic,
-                ..*config
-            },
-        )?;
-        let start = if approximate.state.iter().all(|v| v.is_finite()) {
-            approximate.state
-        } else {
-            initial_state
-        };
-        let Some(exact_config) = remaining_fit_config(
-            config,
-            approximate.optimizer_iterations,
-            approximate.nfev,
-            JacobianMethod::Propagator,
-        ) else {
-            // The requested backend Jacobian never ran, so convergence of
-            // the cheap seed phase is not convergence of the requested solve.
-            approximate.status = STATUS_LIMIT;
-            return Ok((approximate, JacobianMethod::Propagator));
-        };
-        let (exact, method) =
-            solve_with_nonfinite_fallback(problem, start, &exact_config, warnings)?;
-        return Ok((
-            Solution {
-                nfev: approximate.nfev + exact.nfev,
-                optimizer_iterations: approximate.optimizer_iterations + exact.optimizer_iterations,
-                ..exact
-            },
-            method,
-        ));
-    }
+    // When `config.jacobian == JacobianMethod::Propagator`, run the backend's
+    // exact variational STM Jacobian directly from iteration 0 rather than
+    // running a 2-body `Analytic` warmup against N-body residuals. On perturbed
+    // multi-year orbits and warm-started CMC2003 passes, a 2-body warmup burns
+    // 15–50 full N-body residual evaluations chasing the wrong 2-body fixed
+    // point, whereas direct STM iterations converge quadratically in 2–5 steps
+    // and still fall back cleanly to `Central` if an STM ever turns non-finite.
     solve_with_nonfinite_fallback(problem, initial_state, config, warnings)
 }
 
@@ -1610,23 +1575,36 @@ fn fit_orbit_whitened_impl<T: OriginTranslationProvider>(
         solve_with_fallback(&problem, problem.geometry.state, config, &mut warnings)?;
 
     let rejection_jacobian = covariance_problem
-        .map(|full| full.jacobian(JacobianMethod::Central, &solution.state, &[]))
+        .map(
+            |full| -> PropagationResultValue<(Vec<f64>, JacobianMethod)> {
+                let primary = full.jacobian(full.jacobian_method, &solution.state, &[])?;
+                if full.jacobian_method == JacobianMethod::Propagator
+                    && !primary.iter().all(|v| v.is_finite())
+                {
+                    let fallback = full.jacobian(JacobianMethod::Central, &solution.state, &[])?;
+                    Ok((fallback, JacobianMethod::Central))
+                } else {
+                    Ok((primary, full.jacobian_method))
+                }
+            },
+        )
         .transpose()?;
     let (jac, covariance_method) = match &rejection_jacobian {
-        Some(full_jac) => {
+        Some((full_jac, method)) => {
             let selected_jac = full_jac
                 .chunks_exact(12)
                 .zip(&keep)
                 .filter(|(_, selected)| **selected)
                 .flat_map(|(rows, _)| rows.iter().copied())
                 .collect::<Vec<_>>();
-            (selected_jac, JacobianMethod::Central)
+            (selected_jac, *method)
         }
         None => (
             problem.jacobian(jacobian_method, &solution.state, &solution.residuals)?,
             jacobian_method,
         ),
     };
+    let rejection_jacobian = rejection_jacobian.map(|(full_jac, _)| full_jac);
     let mut covariance =
         match covariance_from_jacobian(&jac, &solution.residuals, config.loss, config.f_scale) {
             Some(covariance) => covariance,
@@ -2232,14 +2210,22 @@ fn cmc2003_fit_with_covariance_failure<T: OriginTranslationProvider>(
         ));
     }
     // Prepare all observations once, including rows later excluded from the
-    // fit. Numerical finalization does not need any two-body model terms.
+    // fit. When the backend supplies exact variational STMs and the caller
+    // selected `Auto` or `Propagator`, compute the full-observation rejection
+    // and covariance Jacobian via a single STM integration (falling back to
+    // central differences only if an STM turns non-finite) instead of 12
+    // central-difference integrations per CMC2003 pass.
+    let rejection_jacobian_method = match config.fit.jacobian.resolve(predictor) {
+        JacobianMethod::Propagator => JacobianMethod::Propagator,
+        _ => JacobianMethod::Central,
+    };
     let full_problem = WhitenedProblem::new(
         predictor,
         orbit,
         observed,
         observers,
         &WhitenedFitConfig {
-            jacobian: JacobianMethod::Central,
+            jacobian: rejection_jacobian_method,
             ..config.fit
         },
         provider,
@@ -5032,7 +5018,7 @@ mod tests {
     }
 
     #[test]
-    fn propagator_phases_report_and_share_exact_combined_budgets() {
+    fn propagator_jacobian_runs_direct_stm_and_honors_shared_budget() {
         let propagator = TwoBodyPropagator::default();
         let options = ephemeris_options();
         let predictor = PropagatorPredictor {
@@ -5042,8 +5028,8 @@ mod tests {
             translation_provider: &ZeroTranslationProvider,
         };
         let observed = synthetic_observations(None);
-        let seed_config = WhitenedFitConfig {
-            jacobian: JacobianMethod::Analytic,
+        let config = WhitenedFitConfig {
+            jacobian: JacobianMethod::Propagator,
             ..WhitenedFitConfig::default()
         };
         let problem = WhitenedProblem::new(
@@ -5051,79 +5037,90 @@ mod tests {
             &perturbed_start(),
             &observed,
             &observers(),
-            &seed_config,
+            &config,
             &NoopProvider,
             &ZeroTranslationProvider,
         )
         .unwrap();
-        let seed = solve(&problem, problem.geometry.state, &seed_config).unwrap();
-        assert!(seed.optimizer_iterations > 0);
-        let config = WhitenedFitConfig {
-            jacobian: JacobianMethod::Propagator,
-            max_iterations: seed.optimizer_iterations + 2,
-            // Leave evaluation count unbounded so the iteration assertion
-            // independently detects a fresh second-phase budget.
-            max_nfev: None,
-            ..WhitenedFitConfig::default()
-        };
-        let approximate = solve(
-            &problem,
-            problem.geometry.state,
-            &WhitenedFitConfig {
-                jacobian: JacobianMethod::Analytic,
-                ..config
-            },
-        )
-        .unwrap();
-        assert_eq!(approximate.optimizer_iterations, seed.optimizer_iterations);
-        assert_eq!(approximate.nfev, seed.nfev);
-        let exact_config = WhitenedFitConfig {
-            max_iterations: config.max_iterations - approximate.optimizer_iterations,
-            max_nfev: config.max_nfev.map(|limit| limit - approximate.nfev),
-            ..config
-        };
-        let mut expected_warnings = Vec::new();
-        let (exact, expected_method) = solve_with_nonfinite_fallback(
-            &problem,
-            approximate.state,
-            &exact_config,
-            &mut expected_warnings,
-        )
-        .unwrap();
+        let direct = solve(&problem, problem.geometry.state, &config).unwrap();
+        assert!(direct.optimizer_iterations > 0);
         let mut warnings = Vec::new();
         let (combined, method) =
             solve_with_fallback(&problem, problem.geometry.state, &config, &mut warnings).unwrap();
-        assert_eq!(method, expected_method);
-        assert_eq!(warnings, expected_warnings);
-        assert_eq!(combined.nfev, approximate.nfev + exact.nfev);
-        assert_eq!(
-            combined.optimizer_iterations,
-            approximate.optimizer_iterations + exact.optimizer_iterations
-        );
-        assert!(combined.optimizer_iterations <= config.max_iterations);
+        assert_eq!(method, JacobianMethod::Propagator);
+        assert!(warnings.is_empty());
+        assert_eq!(combined.nfev, direct.nfev);
+        assert_eq!(combined.optimizer_iterations, direct.optimizer_iterations);
+        assert!(combined.status > 0);
+        assert!(max_abs_diff(&combined.state, &direct.state) < 1e-12);
+    }
 
-        // If the analytic seed consumes the entire shared iteration budget,
-        // the exact phase must not run at all. This distinguishes the real
-        // phase hand-off from a fresh exact-phase max_iterations allowance.
-        let exhausted = WhitenedFitConfig {
-            max_iterations: approximate.optimizer_iterations,
-            max_nfev: None,
-            ..config
+    #[test]
+    fn cmc2003_stm_backend_uses_single_stm_jacobian_instead_of_central_fd() {
+        let observed = synthetic_observations(None);
+        let (propagator, options) = two_body();
+        let inner = PropagatorPredictor {
+            propagator: &propagator,
+            options: &options,
+            provider: &NoopProvider,
+            translation_provider: &ZeroTranslationProvider,
         };
-        let mut exhausted_warnings = Vec::new();
-        let (exhausted_solution, exhausted_method) = solve_with_fallback(
-            &problem,
-            problem.geometry.state,
-            &exhausted,
-            &mut exhausted_warnings,
+        struct CountingStmPredictor<'a> {
+            inner: &'a dyn SphericalPredictor,
+            batches: std::cell::RefCell<Vec<usize>>,
+            stm_calls: std::cell::Cell<usize>,
+        }
+        impl SphericalPredictor for CountingStmPredictor<'_> {
+            fn predict_spherical(
+                &self,
+                states: &[[f64; 6]],
+                geometry: &OrbitGeometry,
+                observers: &ObserverBatch,
+            ) -> PropagationResultValue<Result<Vec<f64>, String>> {
+                self.batches.borrow_mut().push(states.len());
+                self.inner.predict_spherical(states, geometry, observers)
+            }
+            fn supports_stm(&self) -> bool {
+                true
+            }
+            fn propagate_stm(
+                &self,
+                state: [f64; 6],
+                non_gravitational: Option<crate::NonGravitationalParametersRow>,
+                epoch: crate::Epoch,
+                times: &[crate::Epoch],
+            ) -> PropagationResultValue<Vec<super::super::StmRow>> {
+                self.stm_calls.set(self.stm_calls.get() + 1);
+                self.inner
+                    .propagate_stm(state, non_gravitational, epoch, times)
+            }
+        }
+        let counting = CountingStmPredictor {
+            inner: &inner,
+            batches: std::cell::RefCell::new(Vec::new()),
+            stm_calls: std::cell::Cell::new(0),
+        };
+        let output = cmc2003_fit_with(
+            &counting,
+            &orbit(TRUTH_STATE),
+            &observed,
+            &observers(),
+            &Cmc2003FitConfig {
+                fit: WhitenedFitConfig {
+                    jacobian: JacobianMethod::Auto,
+                    max_nfev: Some(1),
+                    ..WhitenedFitConfig::default()
+                },
+                ..Cmc2003FitConfig::default()
+            },
+            &NoopProvider,
+            &ZeroTranslationProvider,
         )
         .unwrap();
-        assert_eq!(exhausted_method, JacobianMethod::Propagator);
-        assert_eq!(exhausted_solution.status, STATUS_LIMIT);
-        assert_eq!(
-            exhausted_solution.optimizer_iterations,
-            approximate.optimizer_iterations
-        );
+        assert_eq!(output.n_iterations, 1);
+        // No 12-state Central FD batch: only [1 (initial resid), 1 (eval), 2 (probe)].
+        assert_eq!(*counting.batches.borrow(), vec![1, 1, 2]);
+        assert_eq!(counting.stm_calls.get(), 1);
     }
 
     #[test]

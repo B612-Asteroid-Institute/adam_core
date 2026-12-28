@@ -12,6 +12,7 @@ mod external;
 mod od;
 mod od_ranging;
 mod od_refine;
+mod od_yarkovsky;
 mod pipeline;
 mod request;
 #[cfg(test)]
@@ -67,6 +68,10 @@ pub use od_refine::{
     AstrometrySnapshot, Cmc2003FitConfig, Cmc2003FitOutput, CovarianceValidation,
     IterativeFitConfig, IterativeFitOutput, JacobianMethod, RefinedOutput, RefinementConfig,
     WhitenedFitConfig, WhitenedFitOutput, DELTA_CHI2_WINDOW,
+};
+pub use od_yarkovsky::{
+    estimate_diameter_km_from_h, fit_orbit_7d_a2_barycentric, physical_a2_prior_sigma_au_day2,
+    yarkovsky_nongrav_batch, yarkovsky_nongrav_row, A2FitAcceptancePolicy, A2FitOutput,
 };
 pub use pipeline::{OrbitRow, PropagationResult};
 
