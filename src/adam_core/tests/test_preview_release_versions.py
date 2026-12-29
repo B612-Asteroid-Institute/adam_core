@@ -62,9 +62,9 @@ def test_python_tag_validation_uses_the_python_release_line() -> None:
 
 
 def test_stable_release_versions_align_python_and_public_rust_crates() -> None:
-    verify_preview_versions.verify(ROOT, "0.9.0", "0.9.0", "stable")
+    verify_preview_versions.verify(ROOT, "0.9.1", "0.9.1", "stable")
     with pytest.raises(ValueError, match="Python version is not a prerelease"):
-        verify_preview_versions.verify(ROOT, "0.9.0", "0.9.0", "preview")
+        verify_preview_versions.verify(ROOT, "0.9.1", "0.9.1", "preview")
 
 
 def test_runtime_versions_must_match_distribution_metadata() -> None:
@@ -95,7 +95,7 @@ def test_release_matrix_generates_and_inspects_runtime_version() -> None:
     assert "ADAM_ASSIST_REF" not in workflow
     assert "adam-assist" not in workflow
     assert "adam_assist" not in workflow
-    assert 'PYTHON_PREVIEW_VERSION: "0.9.0"' in workflow
+    assert 'PYTHON_PREVIEW_VERSION: "0.9.1"' in workflow
     assert workflow.count('python-version: ["3.11", "3.12", "3.13", "3.14"]') == 1
     assert workflow.count("Run Core wheel acceptance") == 1
     assert "Run CPython 3.14 Core-only wheel acceptance" not in workflow
@@ -202,7 +202,7 @@ def _mutated_stable_publication_failures(
 @pytest.mark.parametrize(
     ("workflow_name", "original", "replacement"),
     [
-        ("publish.yml", "        default: 0.9.0", "        default: 0.9.1"),
+        ("publish.yml", "        default: 0.9.1", "        default: 0.9.2"),
         (
             "publish.yml",
             '          test "$GITHUB_REF" = "refs/tags/v$EXPECTED_VERSION"\n',
@@ -230,8 +230,8 @@ def _mutated_stable_publication_failures(
         ),
         (
             "publish-crates.yml",
-            "        default: 0.9.0",
             "        default: 0.9.1",
+            "        default: 0.9.2",
         ),
         (
             "publish-crates.yml",
@@ -327,8 +327,8 @@ def test_stable_publication_policy_rejects_gate_mutations(
         ),
         (
             "publish-crates.yml",
-            'env:\n  PYTHON_SOURCE_VERSION: "0.9.0"\n',
-            'env:\n  PYTHON_SOURCE_VERSION: "0.9.0"\n'
+            'env:\n  PYTHON_SOURCE_VERSION: "0.9.1"\n',
+            'env:\n  PYTHON_SOURCE_VERSION: "0.9.1"\n'
             "  CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}\n",
         ),
         (
@@ -485,11 +485,11 @@ def test_reviewed_stable_publisher_mutations_fail_preflight(
         (
             "tier1-commented-identity",
             "tier1-dependent-smoke.yml",
-            '          assert version("adam-core") == adam_core.__version__ == "0.9.0"\n'
+            '          assert version("adam-core") == adam_core.__version__ == "0.9.1"\n'
             '          assert version("adam-assist") == assist_version\n'
             "          PY\n"
             "      - name: Run dependent import smoke\n",
-            '          # assert version("adam-core") == adam_core.__version__ == "0.9.0"\n'
+            '          # assert version("adam-core") == adam_core.__version__ == "0.9.1"\n'
             '          assert version("adam-assist") == assist_version\n'
             "          PY\n"
             "      - name: Run dependent import smoke\n",
@@ -602,8 +602,8 @@ def test_stable_publishers_are_v080_bytes_with_exact_version_substitutions() -> 
 
     for name, expected in v080_sha256.items():
         reviewed = (workflow_dir / name).read_bytes()
-        assert reviewed.count(b"0.9.0") == 2
-        restored_v080 = reviewed.replace(b"0.9.0", b"0.8.0")
+        assert reviewed.count(b"0.9.1") == 2
+        restored_v080 = reviewed.replace(b"0.9.1", b"0.8.0")
         assert hashlib.sha256(restored_v080).hexdigest() == expected
 
 
@@ -611,7 +611,7 @@ def test_reviewed_tier1_identity_mutation_fails_preflight(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     workflow = (ROOT / ".github/workflows/tier1-dependent-smoke.yml").read_text()
-    original = 'assert version("adam-core") == adam_core.__version__ == "0.9.0"'
+    original = 'assert version("adam-core") == adam_core.__version__ == "0.9.1"'
     replacement = 'assert version("adam-core") == adam_core.__version__ == "0.9.0rc1"'
     assert workflow.count(original) == 2
     path = tmp_path / "tier1-dependent-smoke.yml"
@@ -1420,8 +1420,8 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
         )
         == []
     )
-    assert 'PYTHON_PREVIEW_VERSION: "0.9.0"' in workflow
-    assert 'RUST_PREVIEW_VERSION: "0.9.0"' in workflow
+    assert 'PYTHON_PREVIEW_VERSION: "0.9.1"' in workflow
+    assert 'RUST_PREVIEW_VERSION: "0.9.1"' in workflow
     assert workflow.count("Verify stable versions and exact internal pins") == 1
     assert "Verify preview versions and exact internal pins" not in workflow
     assert workflow.count("--channel stable") == 2
@@ -1467,8 +1467,8 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
     assert "adam_core_rs_kernel_data = { path =" in workflow
 
     python_publisher = (ROOT / ".github/workflows/publish.yml").read_text()
-    assert python_publisher.count("        default: 0.9.0") == 1
-    assert 'RUST_PREVIEW_VERSION: "0.9.0"' in python_publisher
+    assert python_publisher.count("        default: 0.9.1") == 1
+    assert 'RUST_PREVIEW_VERSION: "0.9.1"' in python_publisher
     assert "RUST_SOURCE_VERSION" not in python_publisher
     assert (
         hashlib.sha256(python_publisher.encode()).hexdigest()
@@ -1499,8 +1499,8 @@ def test_kernel_data_constrains_icu_for_clean_rust_1_87_consumers() -> None:
         hashlib.sha256(publisher.encode()).hexdigest()
         == check_pdm_ci_scripts.PROTECTED_WORKFLOW_SHA256["publish-crates.yml"]
     )
-    assert publisher.count("        default: 0.9.0") == 1
-    assert 'PYTHON_SOURCE_VERSION: "0.9.0"' in publisher
+    assert publisher.count("        default: 0.9.1") == 1
+    assert 'PYTHON_SOURCE_VERSION: "0.9.1"' in publisher
     assert "environment: crates-io" in publisher
     assert publisher.count("--channel stable") == 3
     assert publisher.count("--execute") == 1
@@ -2061,7 +2061,7 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     metadata_block = tier1[metadata_start:metadata_end]
     assert "pdm run python - <<'PY'" in metadata_block
     assert "\n          python - <<'PY'" not in metadata_block
-    assert 'Version("0.9.0") in core[0].specifier' in metadata_block
+    assert 'Version("0.9.1") in core[0].specifier' in metadata_block
     assert "dependent/pyproject.toml" in metadata_block
     assert "adam-assist" not in normal_ci
     assert "adam_assist" not in normal_ci
@@ -2092,7 +2092,7 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     assert "Verify Core test environment candidate installations" in tier1
     assert 'test_python="$(pdm info --python)"' in tier1
     assert (
-        tier1.count('assert version("adam-core") == adam_core.__version__ == "0.9.0"')
+        tier1.count('assert version("adam-core") == adam_core.__version__ == "0.9.1"')
         == 2
     )
     assert tier1.count('assert version("adam-assist") == assist_version') == 2
@@ -2137,7 +2137,7 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     assert "Prepare compatible ASSIST lock for Core candidate" not in release_matrix
     assert helper_command not in release_matrix
     assert "[patch.crates-io]" not in release_matrix
-    assert 'version("adam-core") == adam_core.__version__ == "0.9.0"' in tier1
+    assert 'version("adam-core") == adam_core.__version__ == "0.9.1"' in tier1
 
     coords_manifest = (ROOT / "rust/adam_core_rs_coords/Cargo.toml").read_text()
     native_module = (ROOT / "rust/adam_core_py/src/lib.rs").read_text()
@@ -2152,12 +2152,12 @@ def test_rust_ci_is_reproducible_and_downstream_sources_are_exact() -> None:
     for documentation in (packaging_notes, release_notes):
         assert "Arrow 58" in documentation
         assert "0.8.0" in documentation
-        assert "0.9.0" in documentation
+        assert "0.9.1" in documentation
     release_order = release_notes.split("Release order\n-------------\n", 1)[1]
     assert "adam_assist_ref" not in release_order
     assert "B612-Asteroid-Institute/adam-assist" in release_order
     first_release_step = release_order.split("#.", 1)[1].lstrip()
-    assert first_release_step.startswith("accept the exact 0.9.0 source candidate")
+    assert first_release_step.startswith("accept the exact 0.9.1 source candidate")
     assert "B612 Asteroid Institute release-owner" in release_notes
     assert 'version("adam-assist") == assist_version' in tier1
 

@@ -29,7 +29,7 @@ def test_native_artifact_build_identity_is_exact_clean_head() -> None:
     native = importlib.import_module("adam_core._rust_native")
     root = Path(__file__).resolve().parents[3]
     assert native.build_identity() == (
-        "0.9.0",
+        "0.9.1",
         _git(root, "rev-parse", "HEAD"),
     )
 

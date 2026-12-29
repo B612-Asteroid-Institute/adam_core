@@ -28,6 +28,10 @@ Last updated: 2026-12-20.
 - The Python distribution and unpublished `adam_core_py` wheel crate share a version. Supported Cargo prereleases are normalized explicitly, for example `0.5.6-rc.1` to PEP 440 `0.5.6rc1`.
 - The published `0.7.0` release shipped on 2026-11-06 as 12 CPython 3.11-3.13 wheels and six public Rust crates built against Arrow 54. Its files, versions, and `v0.7.0` tag are immutable.
 - Version `0.8.0` adds CPython 3.14 and aligns the Python distribution, `adam_core_py`, and all six public Rust crates. This 0.x minor release is semver-breaking because `adam_core_rs_coords` exposes Arrow types that move from Arrow 54 to Arrow 58 and the public Rust OD surface changes. The expected `v0.8.0` tag date is 2026-11-10.
+- Stable `0.9.1` is a patch release on the Arrow 58 / SpiceKit 0.3.0 `0.9.x`
+  line fixing right-ascension residual wrapping in native ephemeris covariance
+  and cross terms while keeping the aligned Python distribution, `adam_core_py`,
+  and six public Rust crates on `0.9.1`.
 - Stable `0.9.0` aligns the Python distribution, `adam_core_py`, and all six
   public Rust crates after the reviewed `0.9.0rc1` qualification. The new minor
   identity is required because `adam_core_rs_spice` publicly reexports

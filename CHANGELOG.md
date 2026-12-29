@@ -2,6 +2,14 @@
 
 This file contains notable changes in adam-core
 
+## [0.9.1] - 2026-12-29
+
+### Fixed
+
+- Wrap right-ascension residuals modulo 360 degrees in native ephemeris
+  covariance and cross-term computations so uncertainty estimates remain
+  continuous across the 0/360 degree boundary.
+
 ## [0.9.0] - 2026-12-21
 
 ### Changed

@@ -873,7 +873,10 @@ pub fn collapse_variant_ephemeris(
     // Weighted covariance of one coordinate set (topocentric spherical or
     // aberrated Cartesian) using the nominal value as the mean, gathering the
     // variant samples by orbit-major/observer-minor index arithmetic.
-    let collapse_values = |nominal_values: &[[f64; 6]], variant_values: &[[f64; 6]]| -> Vec<f64> {
+    let collapse_values = |nominal_values: &[[f64; 6]],
+                           variant_values: &[[f64; 6]],
+                           periodic_dimension: Option<(usize, f64)>|
+     -> Vec<f64> {
         let mut samples_by_row = vec![Vec::<f64>::new(); output_rows];
         let mut weights_by_row = vec![Vec::<f64>::new(); output_rows];
         for (variant_index, &source) in source_orbit_indices.iter().enumerate() {
@@ -894,13 +897,25 @@ pub fn collapse_variant_ephemeris(
                 && samples_by_row[row].len() == count * DIM
                 && nominal_batch.validity.is_valid(row);
             if valid {
-                let cov = crate::weighted_covariance_flat(
-                    &nominal_values[row],
-                    &samples_by_row[row],
-                    &weights_by_row[row],
-                    count,
-                    DIM,
-                );
+                let cov = match periodic_dimension {
+                    Some((dimension, period)) => {
+                        crate::weighted_covariance_flat_with_periodic_dimension(
+                            &nominal_values[row],
+                            &samples_by_row[row],
+                            &weights_by_row[row],
+                            count,
+                            DIM,
+                            (dimension, period),
+                        )
+                    }
+                    None => crate::weighted_covariance_flat(
+                        &nominal_values[row],
+                        &samples_by_row[row],
+                        &weights_by_row[row],
+                        count,
+                        DIM,
+                    ),
+                };
                 if cov.iter().all(|value| value.is_finite()) {
                     covariance.extend_from_slice(&cov);
                     continue;
@@ -933,7 +948,7 @@ pub fn collapse_variant_ephemeris(
     let spherical_covariance = CovarianceBatch::new(
         output_rows,
         DIM,
-        collapse_values(nominal_spherical, variant_spherical),
+        collapse_values(nominal_spherical, variant_spherical, Some((1, 360.0))),
         CovarianceUnits::Coordinate(CoordinateRepresentation::Spherical),
     )?;
     let collapsed_coordinates = CoordinateBatch::spherical(
@@ -965,7 +980,7 @@ pub fn collapse_variant_ephemeris(
             let aberrated_covariance = CovarianceBatch::new(
                 output_rows,
                 DIM,
-                collapse_values(nominal_values, variant_values),
+                collapse_values(nominal_values, variant_values, None),
                 CovarianceUnits::Coordinate(CoordinateRepresentation::Cartesian),
             )?;
             Some(CoordinateBatch::cartesian(
@@ -1562,7 +1577,8 @@ impl SplitMix64Normal {
 mod tests {
     use super::*;
     use crate::propagation::{
-        EpochOrder, PropagationConvergence, PropagationConvergenceStatus, PropagationDiagnostics,
+        EphemerisDiagnostics, EpochOrder, PropagationConvergence, PropagationConvergenceStatus,
+        PropagationDiagnostics,
     };
     use crate::types::Frame;
     use crate::{Epoch, OrbitId, OriginId, TimeScale, Validity};
@@ -2281,6 +2297,144 @@ mod tests {
                 "{actual} != {expected}"
             );
         }
+    }
+
+    fn ephemeris_result_for_collapse_test(
+        orbit_id: Vec<OrbitId>,
+        spherical: Vec<[f64; DIM]>,
+        aberrated: Option<Vec<[f64; DIM]>>,
+        validity: Validity,
+    ) -> EphemerisResult {
+        let rows = spherical.len();
+        assert_eq!(orbit_id.len(), rows);
+        let times = TimeArray::new(
+            TimeScale::Utc,
+            (0..rows)
+                .map(|index| Epoch::new(60_000 + index as i64, 0))
+                .collect(),
+        )
+        .unwrap();
+        let coordinates = CoordinateBatch::spherical(
+            spherical,
+            Frame::Equatorial,
+            OriginArray::repeat(OriginId::Named("X05".to_string()), rows),
+            Some(times.clone()),
+            None,
+        )
+        .unwrap();
+        let aberrated_coordinates = aberrated.map(|values| {
+            CoordinateBatch::cartesian(
+                values,
+                Frame::Equatorial,
+                OriginArray::repeat(OriginId::Named("X05".to_string()), rows),
+                Some(times),
+                None,
+            )
+            .unwrap()
+        });
+        EphemerisResult {
+            ephemeris: EphemerisBatch::new(
+                orbit_id,
+                vec![None; rows],
+                coordinates,
+                None,
+                None,
+                vec![0.0; rows],
+                aberrated_coordinates,
+                validity,
+            )
+            .unwrap(),
+            diagnostics: EphemerisDiagnostics { rows: Vec::new() },
+        }
+    }
+
+    #[test]
+    fn variant_ephemeris_collapse_wraps_ra_residuals_about_nominal() {
+        let nominal_values = vec![
+            [1.0, 0.0, 2.0, 3.0, 4.0, 5.0],
+            [2.0, 359.95, -1.0, 0.0, 0.0, 0.0],
+            [5.0, 10.0, 1.0, 2.0, 3.0, 4.0],
+            [9.0, 180.0, -2.0, -3.0, -4.0, -5.0],
+        ];
+        let variant_values = vec![
+            [3.0, 359.9, 3.0, 4.0, 6.0, 8.0],
+            [3.0, 0.05, 0.0, 1.0, 2.0, 3.0],
+            [-3.0, 0.2, 0.0, 1.0, 5.0, 4.0],
+            [0.0, 359.75, -4.0, -1.0, -2.0, -3.0],
+            [6.0, 10.3, 3.0, 4.0, 6.0, 8.0],
+            [10.0, 180.4, -1.0, -2.0, -3.0, -4.0],
+            [3.0, 9.8, -2.0, 1.0, 2.0, 3.0],
+            [7.0, 179.9, -5.0, -6.0, -7.0, -8.0],
+        ];
+        let nominal_orbit_ids = ["o0", "o0", "o1", "o1"]
+            .map(|value| OrbitId(value.to_string()))
+            .to_vec();
+        let nominal = ephemeris_result_for_collapse_test(
+            nominal_orbit_ids.clone(),
+            nominal_values.clone(),
+            Some(nominal_values.clone()),
+            Validity::from_bools(&[true, true, true, false]),
+        );
+        let variant = ephemeris_result_for_collapse_test(
+            ["o0", "o0", "o0", "o0", "o1", "o1", "o1", "o1"]
+                .map(|value| OrbitId(value.to_string()))
+                .to_vec(),
+            variant_values.clone(),
+            Some(variant_values),
+            Validity::all_valid(8),
+        );
+        let source_orbit_indices = [0, 0, 1, 1];
+        let weights = [0.25, 0.75, 0.4, 0.6];
+        let collapsed =
+            collapse_variant_ephemeris(&nominal, &variant, &source_orbit_indices, &weights, 2)
+                .unwrap();
+
+        assert_eq!(
+            collapsed.ephemeris.coordinates.values.spherical().unwrap(),
+            nominal_values.as_slice()
+        );
+        assert_eq!(collapsed.ephemeris.orbit_id, nominal_orbit_ids);
+        assert_eq!(collapsed.ephemeris.validity, nominal.ephemeris.validity);
+        let covariance = collapsed.ephemeris.coordinates.covariance.as_ref().unwrap();
+        // Row 0 residuals: [2,-0.1,1,1,2,3] and [-4,0.2,-2,-2,1,-1].
+        assert!((covariance.row_values(0)[DIM + 1] - 0.0325).abs() < 1.0e-12);
+        assert!((covariance.row_values(0)[DIM + 2] + 0.325).abs() < 1.0e-12);
+        assert!((covariance.row_values(0)[2 * DIM + 1] + 0.325).abs() < 1.0e-12);
+        assert!((covariance.row_values(0)[1] + 0.65).abs() < 1.0e-12);
+        // Row 1 crosses the seam in the opposite direction.
+        assert!((covariance.row_values(1)[DIM + 1] - 0.0325).abs() < 1.0e-12);
+        assert!((covariance.row_values(1)[DIM + 2] - 0.475).abs() < 1.0e-12);
+
+        // Off-seam row 2 is bit-identical to the existing linear kernel.
+        let row2_samples = [6.0, 10.3, 3.0, 4.0, 6.0, 8.0, 3.0, 9.8, -2.0, 1.0, 2.0, 3.0];
+        let row2_linear =
+            crate::weighted_covariance_flat(&nominal_values[2], &row2_samples, &[0.4, 0.6], 2, DIM);
+        assert_eq!(covariance.row_values(2), row2_linear.as_slice());
+        assert!(covariance.row_values(3).iter().all(|value| value.is_nan()));
+
+        // Cartesian aberrated covariance remains linear and preserves validity.
+        let aberrated_covariance = collapsed
+            .ephemeris
+            .aberrated_coordinates
+            .as_ref()
+            .unwrap()
+            .covariance
+            .as_ref()
+            .unwrap();
+        let row0_linear = crate::weighted_covariance_flat(
+            &nominal_values[0],
+            &[
+                3.0, 359.9, 3.0, 4.0, 6.0, 8.0, -3.0, 0.2, 0.0, 1.0, 5.0, 4.0,
+            ],
+            &[0.25, 0.75],
+            2,
+            DIM,
+        );
+        assert_eq!(aberrated_covariance.row_values(0), row0_linear.as_slice());
+        assert!(aberrated_covariance
+            .row_values(3)
+            .iter()
+            .all(|value| value.is_nan()));
     }
 
     #[test]

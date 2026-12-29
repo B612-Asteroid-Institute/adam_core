@@ -6,6 +6,7 @@ from adam_core import _rust_native
 
 from ...coordinates import CartesianCoordinates, Origin, SphericalCoordinates
 from ...coordinates.covariances import CoordinateCovariances
+from ...orbits.ephemeris import Ephemeris
 from ...orbits.orbits import Orbits
 from ...orbits.physical_parameters import PhysicalParameters
 from ...time import Timestamp
@@ -350,6 +351,189 @@ def test_VariantOrbits_collapse_by_object_id():
     )
     with pytest.raises(AssertionError):
         variant_orbits_diff_origins.collapse_by_object_id()
+
+
+def test_VariantEphemeris_collapse_wraps_ra_residuals_about_nominal():
+    """RA covariance uses local angular residuals without changing other semantics."""
+    nominal_values = np.array(
+        [
+            [1.0, 0.0, 2.0, 3.0, 4.0, 5.0],
+            [2.0, 359.95, -1.0, 0.0, 0.0, 0.0],
+            [5.0, 10.0, 1.0, 2.0, 3.0, 4.0],
+            [9.0, 180.0, -2.0, -3.0, -4.0, -5.0],
+        ]
+    )
+    orbit_ids = ["a", "a", "b", "b"]
+    object_ids = ["obj-a", "obj-a", "obj-b", "obj-b"]
+    days = [60000, 60001, 60000, 60001]
+    origins = ["X05", "500", "X05", "500"]
+    nominal_time = Timestamp.from_kwargs(days=days, nanos=[0] * 4, scale="utc")
+    nominal_coordinates = SphericalCoordinates.from_kwargs(
+        rho=nominal_values[:, 0],
+        lon=nominal_values[:, 1],
+        lat=nominal_values[:, 2],
+        vrho=nominal_values[:, 3],
+        vlon=nominal_values[:, 4],
+        vlat=nominal_values[:, 5],
+        time=nominal_time,
+        origin=Origin.from_kwargs(code=origins),
+        frame="equatorial",
+    )
+    nominal_aberrated = CartesianCoordinates.from_kwargs(
+        x=nominal_values[:, 0],
+        y=nominal_values[:, 1],
+        z=nominal_values[:, 2],
+        vx=nominal_values[:, 3],
+        vy=nominal_values[:, 4],
+        vz=nominal_values[:, 5],
+        time=nominal_time,
+        origin=Origin.from_kwargs(code=origins),
+        frame="equatorial",
+    )
+    ephemeris = Ephemeris.from_kwargs(
+        orbit_id=orbit_ids,
+        object_id=object_ids,
+        coordinates=nominal_coordinates,
+        aberrated_coordinates=nominal_aberrated,
+    )
+
+    groups = {
+        ("a", 60000): (
+            [
+                [3.0, 359.9, 3.0, 4.0, 6.0, 8.0],
+                [-3.0, 0.2, 0.0, 1.0, 5.0, 4.0],
+            ],
+            [0.25, 0.75],
+        ),
+        ("a", 60001): (
+            [
+                [3.0, 0.05, 0.0, 1.0, 2.0, 3.0],
+                [0.0, 359.75, -4.0, -1.0, -2.0, -3.0],
+            ],
+            [0.4, 0.6],
+        ),
+        ("b", 60000): (
+            [
+                [6.0, 10.3, 3.0, 4.0, 6.0, 8.0],
+                [3.0, 9.8, -2.0, 1.0, 2.0, 3.0],
+            ],
+            [0.2, 0.8],
+        ),
+        ("b", 60001): (
+            [
+                [10.0, 180.4, -1.0, -2.0, -3.0, -4.0],
+                [7.0, 179.9, -5.0, -6.0, -7.0, -8.0],
+            ],
+            [0.3, 0.7],
+        ),
+    }
+    # Deliberately interleave objects and observers: collapse is keyed, not positional.
+    order = [
+        ("b", 60001, 1),
+        ("a", 60000, 0),
+        ("b", 60000, 1),
+        ("a", 60001, 1),
+        ("a", 60000, 1),
+        ("b", 60001, 0),
+        ("a", 60001, 0),
+        ("b", 60000, 0),
+    ]
+    variant_values = np.array(
+        [groups[(oid, day)][0][sample] for oid, day, sample in order]
+    )
+    variant_weights = [groups[(oid, day)][1][sample] for oid, day, sample in order]
+    variant_origins = [
+        origins[orbit_ids.index(oid) + (day == 60001)] for oid, day, _ in order
+    ]
+    variant_ephemeris = VariantEphemeris.from_kwargs(
+        orbit_id=[oid for oid, _, _ in order],
+        object_id=[f"obj-{oid}" for oid, _, _ in order],
+        variant_id=[str(sample) for _, _, sample in order],
+        weights_cov=variant_weights,
+        coordinates=SphericalCoordinates.from_kwargs(
+            rho=variant_values[:, 0],
+            lon=variant_values[:, 1],
+            lat=variant_values[:, 2],
+            vrho=variant_values[:, 3],
+            vlon=variant_values[:, 4],
+            vlat=variant_values[:, 5],
+            time=Timestamp.from_kwargs(
+                days=[day for _, day, _ in order], nanos=[0] * 8, scale="utc"
+            ),
+            origin=Origin.from_kwargs(code=variant_origins),
+            frame="equatorial",
+        ),
+        # Use the same numbers as Cartesian coordinates to prove that only
+        # spherical longitude receives periodic residual handling.
+        aberrated_coordinates=CartesianCoordinates.from_kwargs(
+            x=variant_values[:, 0],
+            y=variant_values[:, 1],
+            z=variant_values[:, 2],
+            vx=variant_values[:, 3],
+            vy=variant_values[:, 4],
+            vz=variant_values[:, 5],
+            time=Timestamp.from_kwargs(
+                days=[day for _, day, _ in order], nanos=[0] * 8, scale="utc"
+            ),
+            origin=Origin.from_kwargs(code=variant_origins),
+            frame="equatorial",
+        ),
+    )
+
+    collapsed = variant_ephemeris.collapse(ephemeris)
+    np.testing.assert_array_equal(collapsed.coordinates.values, nominal_values)
+    np.testing.assert_array_equal(
+        collapsed.aberrated_coordinates.values, nominal_values
+    )
+    assert collapsed.orbit_id.to_pylist() == orbit_ids
+    assert collapsed.object_id.to_pylist() == object_ids
+
+    expected_spherical = []
+    expected_cartesian = []
+    for mean, orbit_id, day in zip(nominal_values, orbit_ids, days):
+        samples, weights = groups[(orbit_id, day)]
+        residuals = np.asarray(samples) - mean
+        raw_residuals = residuals.copy()
+        outside = np.abs(residuals[:, 1]) > 180.0
+        residuals[outside, 1] = (residuals[outside, 1] + 180.0) % 360.0 - 180.0
+        weights = np.asarray(weights)
+        expected_spherical.append(
+            np.sum(
+                weights[:, None, None] * residuals[:, :, None] * residuals[:, None, :],
+                axis=0,
+            )
+        )
+        expected_cartesian.append(
+            np.sum(
+                weights[:, None, None]
+                * raw_residuals[:, :, None]
+                * raw_residuals[:, None, :],
+                axis=0,
+            )
+        )
+    expected_spherical = np.asarray(expected_spherical)
+    expected_cartesian = np.asarray(expected_cartesian)
+    np.testing.assert_allclose(
+        collapsed.coordinates.covariance.to_matrix(),
+        expected_spherical,
+        rtol=0,
+        atol=2e-13,
+    )
+    np.testing.assert_allclose(
+        collapsed.aberrated_coordinates.covariance.to_matrix(),
+        expected_cartesian,
+        rtol=0,
+        atol=2e-13,
+    )
+    # Both wrap directions and full RA cross terms are exercised.
+    assert expected_spherical[0, 1, 2] != 0.0
+    assert expected_spherical[1, 1, 2] != 0.0
+    np.testing.assert_allclose(
+        expected_spherical,
+        np.swapaxes(expected_spherical, 1, 2),
+        rtol=0,
+        atol=1e-15,
+    )
 
 
 def test_VariantEphemeris_collapse_by_object_id_single_epoch():
