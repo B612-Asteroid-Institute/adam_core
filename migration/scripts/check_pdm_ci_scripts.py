@@ -63,7 +63,7 @@ concurrency:
 
 env:
   PIP_ONLY_BINARY: ":all:"
-  PYTHON_PREVIEW_VERSION: "0.9.0"
+  PYTHON_PREVIEW_VERSION: "0.9.1"
   ADAM_CORE_RELEASE_BUILD: "1"
   ADAM_CORE_BUILD_COMMIT: ${{ github.sha }}
 """
@@ -88,22 +88,22 @@ permissions:
   contents: read
 
 env:
-  PYTHON_PREVIEW_VERSION: "0.9.0"
-  RUST_PREVIEW_VERSION: "0.9.0"
+  PYTHON_PREVIEW_VERSION: "0.9.1"
+  RUST_PREVIEW_VERSION: "0.9.1"
 """
 # These are SHA-256 digests of the reviewed raw bytes. Do not parse, normalize,
 # reserialize, trim, or canonicalize the protected files before hashing them.
 PROTECTED_WORKFLOW_SHA256 = {
-    "publish.yml": "2783b45074a2c576714de474d406b438df60ec8ed80e6f36da9b7de3fbed5b5b",
-    "publish-crates.yml": "027c2dd353933cea7707509542c5b06badb22b244c9f11729be50599448b62c9",
+    "publish.yml": "a2524c9ae10762655f6b277221ef54253d0e41088a6bd547aaa232c0e1ac16ad",
+    "publish-crates.yml": "13f146cc134bee75ee132dc4c560be80a471edfad33cb62a0ffe288ef4ae15dc",
     "release-candidate-wheel-matrix.yml": (
-        "b059948ad7ae5b9f29e0df38fb5e649e7da5567dc1fab235bf0f351b75b63b1c"
+        "78a7fadfacca68ce598506f4713fdbf536456119728ecf83c493996997d98a0a"
     ),
     "rust-crate-release-candidate.yml": (
-        "719f6df8850eed08572331d0e87093e20473aff3b6e54c114357207cbfc458dd"
+        "41f14addf9d37548144a5f3f316c20a283bf2a68b5921c3902c5b5c0d86c5c9a"
     ),
     "tier1-dependent-smoke.yml": (
-        "8655cff55a19cfd16f851c70a1180ad811afd7cef847fe1c04892210e000f9a2"
+        "357ba3ca27b65825c6e113b8ca87c44e90e94f11aedabd9fc06738ae2e94c01d"
     ),
 }
 PROTECTED_WORKFLOW_GLOBS = (
@@ -1152,16 +1152,16 @@ def _tier1_exact_ref_failures() -> list[str]:
         "Verify dependent declares Core 0.9 compatibility",
         "pdm run python - <<'PY'",
         "repository: B612-Asteroid-Institute/adam-assist",
-        'Version("0.9.0") in core[0].specifier',
+        'Version("0.9.1") in core[0].specifier',
     ):
         if required not in text:
             failures.append(f"Tier-1 exact-ref workflow is missing {required!r}")
     installed_identity = (
-        'assert version("adam-core") == adam_core.__version__ == "0.9.0"'
+        'assert version("adam-core") == adam_core.__version__ == "0.9.1"'
     )
     if text.count(installed_identity) != 2:
         failures.append(
-            "Tier-1 workflow must verify stable Core 0.9.0 identity in both environments"
+            "Tier-1 workflow must verify stable Core 0.9.1 identity in both environments"
         )
     if "c06164a18e8d90d8bf83d7ab58e479dc97e1be41" in text:
         failures.append(

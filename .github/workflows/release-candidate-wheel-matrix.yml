@@ -18,7 +18,7 @@ concurrency:
 
 env:
   PIP_ONLY_BINARY: ":all:"
-  PYTHON_PREVIEW_VERSION: "0.9.0"
+  PYTHON_PREVIEW_VERSION: "0.9.1"
   ADAM_CORE_RELEASE_BUILD: "1"
   ADAM_CORE_BUILD_COMMIT: ${{ github.sha }}
 

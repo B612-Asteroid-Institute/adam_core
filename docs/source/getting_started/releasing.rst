@@ -58,7 +58,7 @@ separate so stable validation never weakens prerelease-only guards. TestPyPI is
 not available.
 
 Before either stable dispatch, explicit B612 Asteroid Institute release-owner
-approval must bind the exact source commit, ``v0.9.0`` tag, version, successful
+approval must bind the exact source commit, ``v0.9.1`` tag, version, successful
 candidate/acceptance run IDs, artifact checksums, and registry destination.
 This local source preparation satisfies none of those approval or protected-
 environment gates.
@@ -83,7 +83,7 @@ Release order
 Stable promotion remains separately approval-gated and proceeds in dependency
 order:
 
-#. accept the exact 0.9.0 source candidate with aligned Python/Rust versions,
+#. accept the exact 0.9.1 source candidate with aligned Python/Rust versions,
    exact internal pins, and stable publication guards;
 #. accept the exact 16-wheel Core matrix from the same commit with the same
    Core-owned checks on CPython 3.11-3.14;
@@ -95,8 +95,8 @@ order:
 
 Tier-1 Assist compatibility remains inactive and manual-only until a separately
 reviewed exact 40-hex commit in ``B612-Asteroid-Institute/adam-assist`` declares
-an unchanged requirement admitting Core 0.9.0. The workflow must verify that
-checkout, both ``pip check`` lanes, installed Core 0.9.0 identity, and the
+an unchanged requirement admitting Core 0.9.1. The workflow must verify that
+checkout, both ``pip check`` lanes, installed Core 0.9.1 identity, and the
 integration suite; no pull-request or schedule trigger may be added first.
 Core publication does not depend on running it. Provider publication and
 compatibility policy belong to each provider's own release process. A tag,
