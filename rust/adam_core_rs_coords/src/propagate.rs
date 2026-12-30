@@ -43,18 +43,16 @@ pub struct ChiConvergence {
 /// and denominator vanish at the same rate, and under `Dual<6>` the
 /// tangent components can blow up to NaN through this degeneracy (seen
 /// in practice at specific chi values like dt=2516 d for a 49-AU
-/// semi-major axis orbit). For `|psi| < 1.0` we fall back to a 6-term
-/// Taylor expansion in `psi`, which is numerically stable and trivially
-/// Dual-compatible (polynomial in psi).
+/// semi-major axis orbit). Use the Taylor expansion for |psi| < 1e-4.
 pub fn calc_stumpff<T: Scalar>(psi: T) -> StumpffCoeffs<T> {
+    calc_stumpff_with_series_limit(psi, 1e-4)
+}
+
+/// Allow perihelion-based conversions to use the same polynomials over
+/// a wider interval without changing the general propagator's crossover.
+pub(crate) fn calc_stumpff_with_series_limit<T: Scalar>(psi: T, limit: f64) -> StumpffCoeffs<T> {
     let psi_re = psi.re();
-    // Taylor threshold: `|psi| < 1e-4`. Below this the closed-form
-    // `(1 − cos(sqrt(psi)))/psi` loses 4+ sig figs to cancellation and
-    // can emit NaN through the `Dual<6>` tangent arithmetic. Above 1e-4
-    // the closed form is stable; below it the 5-6 term Taylor is
-    // accurate to ~1e-24 and cheap. Catches the narrow dt band where
-    // calc_chi's Newton iteration converges to a tiny |psi| value.
-    if psi_re.abs() < 1e-4 {
+    if psi_re.abs() < limit {
         // Taylor series in psi. Each c_k = sum_{m>=0} (-psi)^m / (2m + k)!
         //   c0 = 1 − psi/2 + psi²/24 − psi³/720 + psi⁴/40320 − psi⁵/3628800 + ...
         //   c1 = 1 − psi/6 + psi²/120 − psi³/5040 + psi⁴/362880 − ...
@@ -62,9 +60,6 @@ pub fn calc_stumpff<T: Scalar>(psi: T) -> StumpffCoeffs<T> {
         //   c3 = 1/6 − psi/120 + psi²/5040 − psi³/362880 + ...
         //   c4 = 1/24 − psi/720 + psi²/40320 − psi³/3628800 + ...
         //   c5 = 1/120 − psi/5040 + psi²/362880 − ...
-        // Horner-style accumulation for each. 6 terms gives ~1e-15
-        // relative accuracy at |psi|=1, far tighter than the closed-form
-        // stability crossover (~1e-8).
         let two = T::from_f64(2.0);
         let six = T::from_f64(6.0);
         let twenty_four = T::from_f64(24.0);
@@ -79,8 +74,6 @@ pub fn calc_stumpff<T: Scalar>(psi: T) -> StumpffCoeffs<T> {
         let one_sixth = T::from_f64(1.0 / 6.0);
         let one_twentyfour = T::from_f64(1.0 / 24.0);
         let one_oneeighty = T::from_f64(1.0 / 120.0);
-        // Polynomials in psi — each truncation below 1e-16 relative error
-        // at |psi| = 1; higher-order safe for Dual arithmetic.
         let psi2 = psi * psi;
         let psi3 = psi2 * psi;
         let psi4 = psi2 * psi2;

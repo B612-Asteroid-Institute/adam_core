@@ -358,11 +358,10 @@ pub fn cartesian_to_keplerian_flat6_into(
 }
 
 /// Tile-batched `acos` Cartesian-to-Cometary conversion. Output is
-/// `[q, e, i_deg, raan_deg, ap_deg, tp]` per row (6 elements). Reuses the
-/// shared geometry + `vvacos` + angle-correction helpers; the only kernel-
-/// specific code is the cometary period / tp branch convention which uses
-/// `e < 1.0` (no `FLOAT_TOL` margin) to match `cartesian_to_cometary6` in
-/// `generic.rs`.
+/// `[q, e, i_deg, raan_deg, ap_deg, tp]` per row (6 elements). Near the
+/// parabolic limit, use the scalar inverse kernel including its roundoff
+/// margin. Other rows use the batched angles and the `e < 1.0` period
+/// convention of `cartesian_to_cometary6`.
 pub fn cartesian_to_cometary_flat6_into(
     flat_coords: &[f64],
     t0: &[f64],
@@ -385,16 +384,21 @@ pub fn cartesian_to_cometary_flat6_into(
 
                 for k in 0..m {
                     let i_global = tile_start + k;
+                    let e_v = scratch.e[k];
+                    if crate::generic::near_parabolic_inverse(e_v) {
+                        let offset = i_global * 6;
+                        let input = flat_coords[offset..offset + 6].try_into().unwrap();
+                        let converted = crate::generic::cartesian_to_cometary6(
+                            input,
+                            t0[i_global],
+                            mu[i_global],
+                        );
+                        out_tile[k * 6..k * 6 + 6].copy_from_slice(&converted);
+                        continue;
+                    }
                     let (inc, raan, ap, nu) = correct_angles(&scratch, k, m);
                     let a_v = scratch.a[k];
-                    let p_v = scratch.p[k];
-                    let e_v = scratch.e[k];
-                    let near_parabolic = (e_v > (1.0 - FLOAT_TOL)) && (e_v < (1.0 + FLOAT_TOL));
-                    let q = if near_parabolic {
-                        p_v / 2.0
-                    } else {
-                        a_v * (1.0 - e_v)
-                    };
+                    let q = a_v * (1.0 - e_v);
                     let m_anom = calc_mean_anomaly(nu, e_v);
                     // Cometary uses `e < 1.0` with no FLOAT_TOL margin
                     // (matches `cartesian_to_cometary6` in `generic.rs`).
